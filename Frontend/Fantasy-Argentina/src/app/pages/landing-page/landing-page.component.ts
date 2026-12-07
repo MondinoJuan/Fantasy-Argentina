@@ -9,7 +9,6 @@ import { ApiService } from '../../servicios/api.service';
 import { LoadingSpinnerComponent } from '../../components/loading-spinner/loading-spinner.component';
 import { tournamentI } from '../../modelos/tournament.interface';
 import { leagueI } from '../../modelos/league.interface';
-import { TournamentStatus } from '../../modelos/domain-enums.types';
 import { AuthService } from '../../servicios/auth.service';
 
 @Component({
@@ -23,6 +22,8 @@ export class LandingPageComponent implements OnInit {
   tournaments: tournamentI[] = [];
   leagues: leagueI[] = [];
   readonly participantIdByTournamentId = new Map<number, number>();
+  /** Tournaments the user retired from: still readable until hidden from this list. */
+  readonly retiredTournamentIds = new Set<number>();
   searchTerm = '';
   isLoading = true;
   isCreating = false;
@@ -63,7 +64,8 @@ export class LandingPageComponent implements OnInit {
       leagueId: [0, [Validators.required, Validators.min(1)]],
       initialBudget: [20000000, [Validators.required, Validators.min(100000)]],
       clauseWaitDays: [14, [Validators.required, Validators.min(0), Validators.max(365)]],
-      status: ['active', Validators.required],
+      transferMode: ['immediate' as 'immediate' | 'deferred'],
+      draftMode: [false],
       allowSquadChangesDuringMatchday: [false],
       allowClauseExecutionDuringMatchday: [false]
     });
@@ -154,7 +156,8 @@ export class LandingPageComponent implements OnInit {
       sport: String(selectedLeague?.sport ?? 'Football'),
       initialBudget: Number.isFinite(Number(formValue.initialBudget)) && Number(formValue.initialBudget) > 0 ? Number(formValue.initialBudget) : 20000000,
       squadSize: 16,
-      status: formValue.status as TournamentStatus,
+      transferMode: formValue.transferMode,
+      mode: formValue.draftMode ? 'draft' : 'standard',
       clauseWaitDays: Math.max(0, clauseWaitDays),
       creatorUserId: userId,
       allowSquadChangesDuringMatchday: Boolean(formValue.allowSquadChangesDuringMatchday),
@@ -169,7 +172,8 @@ export class LandingPageComponent implements OnInit {
           leagueId: this.leagues[0]?.id ?? 0,
           initialBudget: 20000000,
           clauseWaitDays: 14,
-          status: 'active',
+          transferMode: 'immediate',
+          draftMode: false,
           allowSquadChangesDuringMatchday: false,
           allowClauseExecutionDuringMatchday: false,
         });
@@ -260,8 +264,16 @@ export class LandingPageComponent implements OnInit {
     this.selectedTournamentToLeave = null;
   }
 
+  isRetiredFrom(tournament: tournamentI): boolean {
+    return !!tournament.id && this.retiredTournamentIds.has(tournament.id);
+  }
+
   confirmLeaveTournament(): void {
     if (!this.selectedTournamentToLeave?.id || this.isLeaving) return;
+    if (this.isRetiredFrom(this.selectedTournamentToLeave)) {
+      this.hideRetiredTournament(this.selectedTournamentToLeave);
+      return;
+    }
 
     const userId = Number(localStorage.getItem('currentUserId'));
     if (!userId) {
@@ -280,6 +292,22 @@ export class LandingPageComponent implements OnInit {
       },
       error: (error) => {
         this.errorMessage = error?.error?.message ?? 'No se pudo eliminar tu participación del torneo.';
+      }
+    });
+  }
+
+  /** Only removes the tournament from this user's list; tournament data and other participants are untouched. */
+  private hideRetiredTournament(tournament: tournamentI): void {
+    const participantId = tournament.id ? this.participantIdByTournamentId.get(tournament.id) : undefined;
+    if (!participantId) return;
+    this.isLeaving = true;
+    this.apiService.hideRetiredTournament(participantId).pipe(finalize(() => this.isLeaving = false)).subscribe({
+      next: () => {
+        this.closeLeaveTournamentModal();
+        this.loadTournaments(Number(localStorage.getItem('currentUserId')));
+      },
+      error: (error) => {
+        this.errorMessage = error?.error?.message ?? 'No se pudo quitar el torneo de tu lista.';
       }
     });
   }
@@ -308,6 +336,7 @@ export class LandingPageComponent implements OnInit {
       next: ({ participants, tournaments, leagues }: any) => {
         this.leagues = leagues?.data ?? [];
         this.participantIdByTournamentId.clear();
+        this.retiredTournamentIds.clear();
 
         if (!this.createTournamentForm.controls.leagueId.value && this.leagues.length > 0) {
           this.createTournamentForm.patchValue({ leagueId: this.leagues[0].id ?? 0 });
@@ -317,8 +346,9 @@ export class LandingPageComponent implements OnInit {
           if (this.extractEntityId(participant.user) !== userId) continue;
           const tournamentId = this.extractEntityId(participant.tournament);
           const participantId = this.extractEntityId(participant.id);
-          if (!tournamentId || !participantId) continue;
+          if (!tournamentId || !participantId || participant.hiddenAt) continue;
           this.participantIdByTournamentId.set(tournamentId, participantId);
+          if (participant.retiredAt) this.retiredTournamentIds.add(tournamentId);
         }
 
         const joinedTournamentIds = new Set(

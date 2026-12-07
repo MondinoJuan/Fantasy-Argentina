@@ -12,7 +12,7 @@
 .panel,
 .negotiation-modal,
 .negotiation-item {
-  background: linear-gradient(170deg, rgba(13, 37, 55, 0.95), rgba(11, 33, 50, 0.94));
+  background: linear-gradient(170deg, var(--card), var(--card-2));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
@@ -29,8 +29,8 @@
 button {
   border: 0;
   border-radius: 10px;
-  background: linear-gradient(120deg, var(--accent-2), var(--accent));
-  color: #002027;
+  background: linear-gradient(120deg, var(--fill-1), var(--fill-2));
+  color: var(--on-accent);
   font-weight: 800;
   padding: 0.6rem 0.85rem;
   cursor: pointer;
@@ -49,7 +49,7 @@ button {
 
 .budget-card,
 .summary-card {
-  background: rgba(6, 24, 37, 0.88);
+  background: var(--input-bg);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 1rem;
@@ -92,7 +92,7 @@ button {
 }
 
 .summary-item + .summary-item {
-  border-top: 1px solid rgba(74, 129, 158, 0.2);
+  border-top: 1px solid var(--border);
   padding-top: 0.55rem;
 }
 
@@ -106,11 +106,11 @@ button {
 
 .summary-code {
   width: fit-content;
-  border: 1px solid rgba(74, 129, 158, 0.5);
+  border: 1px solid var(--border-strong);
   border-radius: 9px;
   padding: 0.3rem 0.62rem;
   display: inline-block;
-  background: #113149;
+  background: var(--surface-3);
   font-size: 1.45rem;
   font-weight: 800;
   letter-spacing: 0.02em;
@@ -129,7 +129,7 @@ button {
 
 .budget-split {
   margin-top: 0.78rem;
-  border-top: 1px solid rgba(74, 129, 158, 0.2);
+  border-top: 1px solid var(--border);
   padding-top: 0.8rem;
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -137,10 +137,10 @@ button {
 }
 
 .budget-split__item {
-  border: 1px solid rgba(74, 129, 158, 0.3);
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.65rem;
-  background: #0d2940;
+  background: var(--surface-2);
 }
 
 .split-label {
@@ -176,8 +176,8 @@ h2, h3, h4 { margin-top: 0; }
 input,
 select,
 textarea {
-  border: 1px solid rgba(80, 137, 167, 0.4);
-  background: rgba(6, 22, 36, 0.88);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
   border-radius: 10px;
   color: var(--text-1);
   padding: 0.6rem 0.72rem;
@@ -212,9 +212,9 @@ ol {
 
 .panel ol > li {
   counter-increment: rank;
-  border: 1px solid rgba(74, 129, 158, 0.2);
+  border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(8, 30, 46, 0.8);
+  background: var(--surface-2);
   padding: 0.58rem 0.72rem;
   font-weight: 600;
   display: flex;
@@ -233,8 +233,8 @@ ol {
   border-radius: 999px;
   display: inline-grid;
   place-items: center;
-  background: rgba(23, 207, 209, 0.16);
-  border: 1px solid rgba(23, 207, 209, 0.45);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--accent);
   font-size: 0.8rem;
   font-weight: 800;
@@ -242,25 +242,25 @@ ol {
 }
 
 .panel ol > li:nth-child(1) {
-  border-color: rgba(240, 192, 64, 0.4);
-  background: linear-gradient(140deg, rgba(43, 34, 8, 0.8), rgba(17, 43, 56, 0.85));
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  background: linear-gradient(140deg, color-mix(in srgb, var(--warn) 18%, var(--card)), var(--surface-2));
 }
 
 .panel ol > li:nth-child(1)::before {
-  background: rgba(240, 192, 64, 0.22);
-  border-color: rgba(240, 192, 64, 0.65);
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 65%, transparent);
   color: var(--warn);
 }
 
 .panel ol > li:nth-child(2),
 .panel ol > li:nth-child(3) {
-  border-color: rgba(23, 207, 209, 0.35);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .negotiation-modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 11, 20, 0.72);
+  background: var(--overlay);
   display: grid;
   place-items: center;
   padding: 1rem;
@@ -291,18 +291,21 @@ ol {
 
 .ui-switch {
   appearance: none; -webkit-appearance: none; width: 3rem; height: 1.7rem; min-width: 3rem;
-  border-radius: 999px; border: 1px solid rgba(90,132,162,.75);
-  background: linear-gradient(180deg, rgba(28,53,73,.95), rgba(16,36,53,.95));
+  border-radius: 999px; border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, var(--surface-3), var(--surface-2));
   position: relative; cursor: pointer; vertical-align: middle;
 }
-.ui-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 1.28rem; height: 1.28rem; border-radius: 50%; background: linear-gradient(180deg,#f7fbff,#c8d8e6); box-shadow: 0 2px 8px rgba(0,0,0,.45); transition: transform .2s ease; }
-.ui-switch:checked { background: linear-gradient(125deg, var(--accent-2), var(--accent)); border-color: rgba(23,207,209,.95); }
+.ui-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 1.28rem; height: 1.28rem; border-radius: 50%; background: linear-gradient(180deg, var(--knob-1), var(--knob-2)); box-shadow: 0 2px 8px color-mix(in srgb, var(--shadow-ink) 45%, transparent); transition: transform .2s ease; }
+.ui-switch:checked { background: linear-gradient(125deg, var(--fill-1), var(--fill-2)); border-color: color-mix(in srgb, var(--accent) 95%, transparent); }
 .ui-switch:checked::after { transform: translateX(1.28rem); }
 .market-bids-toggle, .negotiation-accepted-toggle { display: inline-flex; align-items: center; gap: .6rem; font-weight: 700; }
 
 [hidden] { display: none !important; }
-.tournament-nav { display: flex; gap: .5rem; position: sticky; top: 0; z-index: 5; padding: .6rem; background: #101c30; overflow-x: auto; }
-.tournament-nav button { flex: 1 0 auto; min-height: 44px; }
-.tournament-nav [aria-current="page"] { background: #24614a; color: white; outline: 2px solid #74d9aa; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #74d9aa; outline-offset: 3px; }
+.tournament-nav { display: flex; gap: .5rem; position: sticky; top: 0; z-index: 5; padding: .6rem; background: var(--nav-bg); overflow-x: auto; border-radius: 12px; }
+.tournament-nav button { flex: 1 0 auto; min-height: 44px; background: var(--card); color: var(--text-1); border: 1px solid var(--border); }
+.tournament-nav button:disabled { opacity: .5; }
+.tournament-nav [aria-current="page"] { background: linear-gradient(120deg, var(--fill-1), var(--fill-2)); color: var(--on-accent); border-color: transparent; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .activity-list { padding-left: 1.2rem; line-height: 1.8; }
+.organizer-modal { max-block-size: 85vh; overflow: auto; }
+.organizer-modal form { display: grid; gap: .75rem; }

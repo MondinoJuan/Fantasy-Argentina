@@ -1,25 +1,20 @@
 import { startTournament } from '../../shared/services/tournamentStart.service.js';
 import { gameError } from '../../shared/http/game-error.js';
 import { LockMode, EntityManager } from '@mikro-orm/core';
-import { reconcileOwnership, recordInitialBudget } from '../../shared/services/gameEconomy.service.js';
-import { money } from '../../shared/domain/game-rules.js';
+import { lockTournament, reconcileOwnership, recordInitialBudget } from '../../shared/services/gameEconomy.service.js';
+import { GameRuleError, entityId, money } from '../../shared/domain/game-rules.js';
 import { RealPlayerLeagueValue } from '../RealPlayerLeagueValue/realPlayerLeagueValue.entity.js';
 import { Request, Response, NextFunction } from 'express';
-import { writeFile, readFile } from 'node:fs/promises';
 import { Tournament } from './tournament.entity.js';
 import { orm } from '../../shared/db/orm.js';
 import { Participant } from '../Participant/participant.entity.js';
 import { Matchday } from '../Matchday/matchday.entity.js';
 import { RealPlayer } from '../RealPlayer/realPlayer.entity.js';
 import { League } from '../League/league.entity.js';
-import { RealTeam } from '../RealTeam/realTeam.entity.js';
 import { GameMatch } from '../GameMatch/gameMatch.entity.js';
-import { getCompetitionTeamsBySportAndCompetitionService } from '../ExternalApi/services/index.js';
-import { requestSportsApiPro } from '../../integrations/sportsapipro/sportsapipro.client.js';
-import { PlayerPerformance } from '../PlayerPerformance/playerPerformance.entity.js';
 import { ParticipantMatchdayPoints } from '../ParticipantMatchdayPoints/participantMatchdayPoints.entity.js';
 import { MatchdayAutomationJob } from '../MatchdayAutomationJob/matchdayAutomationJob.entity.js';
-import { TOURNAMENT_STATUSES, MATCHDAY_STATUSES, MATCH_STATUSES, MARKET_ORIGINS, isEnumValue } from '../../shared/domain-enums.js';
+import { TOURNAMENT_MODES, TOURNAMENT_STATUSES, isEnumValue } from '../../shared/domain-enums.js';
 import { setupParticipantAfterJoin } from './tournament-participation.service.js';
 import { serverNow } from '../../shared/time/serverClock.js';
 import { getTeamIdsByLeague } from '../RealTeamLeagueParticipation/realTeamLeagueParticipation.service.js';
@@ -28,12 +23,13 @@ import { readScope } from '../../shared/security/game-access.js';
 import { recalculateMatchdayPoints } from './services/matchdayPoints.service.js';
 import { runLeagueMatchdayClosure } from '../../automation/matchdayAutomation.service.js';
 import { LineupHistoryError } from '../../shared/domain/lineup-history.js';
+import { leaguePriceLimits, translatePlayerPrice } from '../../shared/domain/player-prices.js';
+import { findMatchdayBidDeadlines } from '../../shared/services/matchdayBidDeadline.service.js';
+import { deleteTournament, handOverTournament, manageTournament, tournamentSettings } from '../../shared/services/tournamentManagement.service.js';
+import { matchdaySummary } from './services/matchdaySummary.service.js';
 
 const em = orm.em;
 const idOfMatch = (value: any) => Number(value?.id ?? value);
-const POSTPONED_MATCHES_PATH = 'src/Entities/Tournament/data/postponedMatches.json';
-const FIXED_TRANSLATED_MIN = 1_000_000;
-const FIXED_TRANSLATED_MAX = 7_000_000;
 const DEFAULT_INITIAL_BUDGET = 20_000_000;
 
 
@@ -76,9 +72,9 @@ function sanitizeTournamentInput(req: Request, res: Response, next: NextFunction
     initialBudget: req.body.initialBudget,
     squadSize: req.body.squadSize,
     status: req.body.status,
-    clauseWaitDays: toInt(req.body.clauseWaitDays),
-    allowSquadChangesDuringMatchday: toBoolean(req.body.allowSquadChangesDuringMatchday),
-    allowClauseExecutionDuringMatchday: toBoolean(req.body.allowClauseExecutionDuringMatchday),
+    clauseWaitDays: req.body.clauseWaitDays === undefined ? undefined : toInt(req.body.clauseWaitDays),
+    allowSquadChangesDuringMatchday: req.body.allowSquadChangesDuringMatchday === undefined ? undefined : toBoolean(req.body.allowSquadChangesDuringMatchday),
+    allowClauseExecutionDuringMatchday: req.body.allowClauseExecutionDuringMatchday === undefined ? undefined : toBoolean(req.body.allowClauseExecutionDuringMatchday),
     creatorUserId: req.body.creatorUserId,
   };
 
@@ -88,30 +84,6 @@ function sanitizeTournamentInput(req: Request, res: Response, next: NextFunction
     }
   });
   next();
-}
-
-type UnknownRecord = Record<string, unknown>;
-
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-function asRecord(value: unknown): UnknownRecord {
-  return value && typeof value === 'object' ? (value as UnknownRecord) : {};
-}
-
-
-function toNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number.parseFloat(value.trim());
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  return null;
 }
 
 function toBoolean(value: unknown): boolean | null {
@@ -146,332 +118,6 @@ function toInt(value: unknown): number | null {
   return null;
 }
 
-function pickRandom<T>(values: T[], limit: number): T[] {
-  const clone = [...values];
-  const selected: T[] = [];
-
-  while (clone.length > 0 && selected.length < limit) {
-    const index = Math.floor(Math.random() * clone.length);
-    selected.push(clone[index]);
-    clone.splice(index, 1);
-  }
-
-  return selected;
-}
-
-function groupFixtureByDate(fixture: UnknownRecord[]): Array<{ key: string; games: UnknownRecord[] }> {
-  const byDate = new Map<string, UnknownRecord[]>();
-
-  for (const game of fixture) {
-    const startTime = typeof game.startTime === 'string' ? game.startTime : null;
-    const parsed = startTime ? new Date(startTime) : new Date();
-    const key = `${parsed.getUTCFullYear()}-${String(parsed.getUTCMonth() + 1).padStart(2, '0')}-${String(parsed.getUTCDate()).padStart(2, '0')}`;
-
-    const current = byDate.get(key) ?? [];
-    current.push(game);
-    byDate.set(key, current);
-  }
-
-  return [...byDate.entries()]
-    .sort((a, b) => new Date(a[0]).getTime() - new Date(b[0]).getTime())
-    .map(([key, games]) => ({ key, games }));
-}
-
-function findSquadMembers(node: unknown): UnknownRecord[] {
-  const found: UnknownRecord[] = [];
-
-  const walk = (value: unknown) => {
-    if (Array.isArray(value)) {
-      value.forEach(walk);
-      return;
-    }
-
-    if (!value || typeof value !== 'object') {
-      return;
-    }
-
-    const record = value as UnknownRecord;
-
-    if (toInt(record.athleteId ?? record.id) !== null) {
-      found.push(record);
-    }
-
-    for (const nested of Object.values(record)) {
-      walk(nested);
-    }
-  };
-
-  walk(node);
-  return found;
-}
-
-function normalizeApiPositionToDomain(positionRaw: unknown): 'goalkeeper' | 'defender' | 'midfielder' | 'forward' {
-  const position = typeof positionRaw === 'string' ? positionRaw.trim().toLowerCase() : '';
-
-  if (!position) {
-    return 'midfielder';
-  }
-
-  if (position.includes('goal')) {
-    return 'goalkeeper';
-  }
-
-  if (position.includes('def') || position.includes('back') || position.includes('center-back') || position.includes('full-back') || position.includes('wing-back')) {
-    return 'defender';
-  }
-
-  if (position.includes('mid') || position.includes('rm') || position.includes('lm')) {
-    return 'midfielder';
-  }
-
-  if (position.includes('att') || position.includes('for') || position.includes('strik') || position.includes('second striker') || position.includes('center-forward') || position.includes('right wing') || position.includes('left wing') || position.includes('right-wing') || position.includes('left-wing') || position.includes('winger')) {
-    return 'forward';
-  }
-
-  return 'midfielder';
-}
-
-async function fetchAthleteProfileById(athleteId: number): Promise<{ id: number; name: string; position: 'goalkeeper' | 'defender' | 'midfielder' | 'forward'; }> {
-  const payload = (await requestSportsApiPro('/athletes', {
-    athletes: athleteId,
-    fullDetails: 'true',
-  })) as UnknownRecord;
-
-  const athlete = asRecord(asArray(payload.athletes)[0]);
-  const resolvedId = toInt(athlete.id) ?? athleteId;
-  const name = typeof athlete.name === 'string' && athlete.name.trim().length > 0 ? athlete.name.trim() : `Player ${resolvedId}`;
-  const positionName = asRecord(athlete.position).name ?? athlete.positionName ?? athlete.positionText ?? athlete.position;
-
-  return {
-    id: resolvedId,
-    name,
-    position: normalizeApiPositionToDomain(positionName),
-  };
-}
-
-function isPostponedMatch(game: UnknownRecord): boolean {
-  const status = String(game.statusText ?? '').toLowerCase();
-  return status.includes('postpon') || status.includes('aplaz');
-}
-/*
-async function ensureLeagueAndSportPersistence(sportId: number, competitionId: number, sportName?: string) {
-  const competitionData = await getCompetitionTeamsBySportAndCompetitionService(sportId, competitionId);
-
-  const athleteProfileCache = new Map<number, { id: number; name: string; position: 'goalkeeper' | 'defender' | 'midfielder' | 'forward' }>();
-
-  let league = await em.findOne(League, { idEnApi: competitionId });
-  if (!league) {
-    league = em.create(League, {
-      idEnApi: competitionId,
-      name: competitionData.competitionName ?? `Competition ${competitionId}`,
-      country: competitionData.countryName ?? 'Unknown',
-      sport: sportName ?? `sport-${sportId}`,
-    } as any);
-  } else {
-    league.name = competitionData.competitionName ?? league.name;
-    league.country = competitionData.countryName ?? league.country;
-    league.sport = sportName ?? league.sport;
-  }
-
-  for (const team of competitionData.teams) {
-    let realTeam = await em.findOne(RealTeam, { idEnApi: team.id });
-
-    if (!realTeam) {
-      realTeam = em.create(RealTeam, {
-        idEnApi: team.id,
-        name: team.name ?? `Team ${team.id}`,
-        league,
-      } as any);
-    } else {
-      realTeam.name = team.name ?? realTeam.name;
-      realTeam.league = league;
-    }
-
-    const squadPayload = (await requestSportsApiPro('/squads', { competitors: team.id })) as UnknownRecord;
-    const members = findSquadMembers(squadPayload);
-    const athleteIds = [...new Set(members
-      .map((member) => toInt(member.athleteId ?? member.id))
-      .filter((id): id is number => id !== null))];
-
-    for (const athleteId of athleteIds) {
-      let profile = athleteProfileCache.get(athleteId);
-
-      if (!profile) {
-        profile = await fetchAthleteProfileById(athleteId);
-        athleteProfileCache.set(athleteId, profile);
-      }
-
-
-      const existing = await em.findOne(RealPlayer, { idEnApi: profile.id });
-
-      if (existing) {
-        existing.name = profile.name;
-        existing.position = profile.position;
-        existing.realTeam = realTeam;
-        existing.lastUpdate = new Date();
-        continue;
-      }
-
-      em.create(RealPlayer, {
-        idEnApi: profile.id,
-        name: profile.name,
-        position: profile.position,
-        realTeam,
-        active: true,
-        lastUpdate: new Date(),
-      } as any);
-    }
-  }
-
-  return { league, competitionData };
-}*/
-/*
-async function persistFixtureAsMatchdaysAndMatches(
-  league: League,
-  fixtureData: UnknownRecord[],
-  seasonNum: number,
-  postponedAccumulator: UnknownRecord[],
-): Promise<void> {
-  const groupedByDate = groupFixtureByDate(fixtureData);
-
-  for (let index = 0; index < groupedByDate.length; index += 1) {
-    const group = groupedByDate[index];
-    const startDate = new Date(`${group.key}T00:00:00.000Z`);
-    const endDate = new Date(`${group.key}T23:59:59.999Z`);
-
-    let matchday = await em.findOne(Matchday, {
-      league,
-      season: String(seasonNum),
-      matchdayNumber: index + 1,
-    });
-
-    if (!matchday) {
-      matchday = em.create(Matchday, {
-        league,
-        season: String(seasonNum),
-        matchdayNumber: index + 1,
-        startDate,
-        endDate,
-        status: MATCHDAY_STATUSES[0],
-      } as any);
-    }
-
-    for (const fixtureMatch of group.games) {
-      const gameId = toInt(fixtureMatch.gameId);
-      if (gameId === null) {
-        continue;
-      }
-
-      const existing = await em.findOne(GameMatch, { externalApiId: String(gameId) });
-      if (existing) {
-        existing.matchday = matchday;
-        existing.league = league;
-      }
-
-      if (!existing) {
-        em.create(GameMatch, {
-          matchday,
-          league,
-          externalApiId: String(gameId),
-          homeTeam: String(asRecord(fixtureMatch.home).name ?? 'TBD'),
-          awayTeam: String(asRecord(fixtureMatch.away).name ?? 'TBD'),
-          startDateTime: new Date(String(fixtureMatch.startTime ?? `${group.key}T00:00:00.000Z`)),
-          status: isEnumValue(MATCH_STATUSES, fixtureMatch.statusText) ? fixtureMatch.statusText : MATCH_STATUSES[0],
-        } as any);
-      }
-
-      if (isPostponedMatch(fixtureMatch)) {
-        postponedAccumulator.push({
-          gameId,
-          matchupId: fixtureMatch.matchupId,
-          competitionId: fixtureMatch.competitionId,
-          seasonNum: fixtureMatch.seasonNum,
-          stageNum: fixtureMatch.stageNum,
-          startTime: fixtureMatch.startTime,
-          statusText: fixtureMatch.statusText,
-        });
-      }
-    }
-  }
-}
-*/
-async function syncPostponedMatchesAndPersistPlayerRatings(tournamentId: number): Promise<UnknownRecord[]> {
-  let currentRaw = '';
-
-  try {
-    currentRaw = await readFile(POSTPONED_MATCHES_PATH, 'utf-8');
-  } catch {
-    return [];
-  }
-
-  const current = JSON.parse(currentRaw) as UnknownRecord;
-  const tournaments = asRecord(current.tournaments);
-  const pending = asArray(tournaments[String(tournamentId)]);
-  const stillPending: UnknownRecord[] = [];
-
-  for (const pendingMatchUnknown of pending) {
-    const pendingMatch = asRecord(pendingMatchUnknown);
-    const gameId = toInt(pendingMatch.gameId);
-    const matchupId = typeof pendingMatch.matchupId === 'string' ? pendingMatch.matchupId : null;
-
-    if (gameId === null || !matchupId) {
-      continue;
-    }
-
-    const gamePayload = (await requestSportsApiPro('/game', { gameId, matchupId })) as UnknownRecord;
-    const game = asRecord(gamePayload.game);
-
-    if (toInt(game.statusGroup) !== 4) {
-      stillPending.push(pendingMatch);
-      continue;
-    }
-
-    const match = await em.findOne(GameMatch, { externalApiId: String(gameId) }, { populate: ['matchday'] });
-    if (!match) {
-      continue;
-    }
-
-    for (const member of findSquadMembers(gamePayload)) {
-      const athleteId = toInt(member.athleteId ?? member.id);
-      const ranking = toInt(member.ranking);
-
-      if (athleteId === null || ranking === null) {
-        continue;
-      }
-
-      const realPlayer = await em.findOne(RealPlayer, { idEnApi: athleteId });
-      if (!realPlayer) {
-        continue;
-      }
-
-      let performance = await em.findOne(PlayerPerformance, { realPlayer, matchday: match.matchday, league: match.matchday.league, match });
-
-      if (!performance) {
-        performance = em.create(PlayerPerformance, {
-          realPlayer,
-          matchday: match.matchday,
-          pointsObtained: ranking,
-          league: match.matchday.league,
-          match,
-          updateDate: new Date(),
-        } as any);
-      } else {
-        performance.pointsObtained = ranking;
-        performance.updateDate = new Date();
-      }
-    }
-  }
-
-  tournaments[String(tournamentId)] = stillPending;
-  await writeFile(
-    POSTPONED_MATCHES_PATH,
-    JSON.stringify({ updatedAt: new Date().toISOString(), tournaments }, null, 2),
-    'utf-8',
-  );
-
-  return stillPending;
-}
-
 async function translateLeagueRealPlayersValues(leagueId: number, dataEm: EntityManager = em, onlyMissing = false): Promise<void> {
   const league = await dataEm.findOne(League, { id: leagueId });
   if (!league) {
@@ -497,6 +143,7 @@ async function translateLeagueRealPlayersValues(leagueId: number, dataEm: Entity
   const values = valuedPlayers.map((player) => Number(player.value));
   const minValue = Math.min(...values);
   const maxValue = Math.max(...values);
+  const { min, max } = leaguePriceLimits(league);
 
   for (const player of realPlayers) {
     if (onlyMissing && (await dataEm.findOne(RealPlayerLeagueValue, { realPlayer: player, league }))?.translatedValue != null) continue;
@@ -511,22 +158,10 @@ async function translateLeagueRealPlayersValues(leagueId: number, dataEm: Entity
       continue;
     }
 
-    if (maxValue === minValue || playerValue === minValue) {
-      await upsertRealPlayerLeagueTranslatedValue(dataEm as any, {
-        realPlayer: player,
-        league,
-        translatedValue: FIXED_TRANSLATED_MIN,
-      });
-      continue;
-    }
-
-    const normalized = (playerValue - minValue) / (maxValue - minValue);
-    const translated = FIXED_TRANSLATED_MIN + (normalized * (FIXED_TRANSLATED_MAX - FIXED_TRANSLATED_MIN));
-    const clamped = Math.max(FIXED_TRANSLATED_MIN, Math.min(FIXED_TRANSLATED_MAX, translated));
     await upsertRealPlayerLeagueTranslatedValue(dataEm as any, {
       realPlayer: player,
       league,
-      translatedValue: Number.isFinite(clamped) ? clamped : FIXED_TRANSLATED_MIN,
+      translatedValue: translatePlayerPrice(playerValue, minValue, maxValue, min, max),
     });
   }
 }
@@ -536,7 +171,8 @@ async function findAll(req: Request, res: Response) {
     const userId = req.authUser!.type === 'SUPERADMIN'
       ? Number.parseInt(String(req.query.userId ?? ''), 10) : req.authUser!.id;
     const where = { $and: [readScope(req.authUser!, 'tournaments', req.query.tournamentId),
-      Number.isFinite(userId) ? { participants: { user: userId, retiredAt: null } } : {}] };
+      // Retired tournaments stay listed (read-only) until the user hides them from their own list.
+      Number.isFinite(userId) ? { participants: { user: userId, hiddenAt: null } } : {}] };
     const items = await em.find(Tournament, where, { populate: ['league'] });
     res.status(200).json({ message: 'found tournaments for user', data: items });
   } catch (error) { gameError(res, error); }
@@ -642,6 +278,7 @@ async function getMatchdayAutomationSchedule(req: Request, res: Response) {
     }, new Map<number, MatchdayAutomationJob[]>());
 
     const pendingMatches = await em.find(GameMatch, { matchday: { $in: matchdayIds }, pendingRecovery: true }, { populate: ['matchday'] });
+    const bidDeadlines = await findMatchdayBidDeadlines(em, matchdays.filter(date => !date.closureCompletedAt && date.status !== 'cancelled'));
     const rows = matchdays.map((matchday) => {
       const matchdayId = Number(matchday.id ?? 0);
       const jobsForMatchday = jobsByMatchday.get(matchdayId) ?? [];
@@ -659,6 +296,7 @@ async function getMatchdayAutomationSchedule(req: Request, res: Response) {
         status: matchday.status,
         startDate: matchday.startDate,
         endDate: matchday.endDate,
+        bidDeadline: bidDeadlines.get(matchdayId) ?? null,
         closureScheduledAt: matchday.autoUpdateAt ?? null,
         nextWorkerAttemptAt: latestClosure?.status === 'pending' ? latestClosure.runAt : null,
         closureCompletedAt: matchday.closureCompletedAt ?? null,
@@ -697,6 +335,9 @@ async function add(req: Request, res: Response) {
       return;
     }
 
+    // The lifecycle status is server-controlled: new tournaments are active (in the lobby until started).
+    // Only a superadmin may create one with another explicit status.
+    if (req.authUser?.type !== 'SUPERADMIN' || tournamentInput.status === undefined) tournamentInput.status = 'active';
     if (!isEnumValue(TOURNAMENT_STATUSES, tournamentInput.status)) {
       res.status(400).json({ message: `status must be one of: ${TOURNAMENT_STATUSES.join(', ')}` });
       return;
@@ -741,7 +382,10 @@ async function add(req: Request, res: Response) {
     tournamentInput.squadSize = 16;
     const item = await orm.em.fork().transactional(async tx => {
       await tx.findOneOrFail(League, { id: league.id }, { lockMode: LockMode.PESSIMISTIC_WRITE });
-      const game = tx.create(Tournament, { ...tournamentInput, league, publicCode, creatorUserId, initialDrawState: 'waiting' });
+      const game = tx.create(Tournament, { ...tournamentInput, transferMode: 'immediate', registrationOpen: true,
+        ...tournamentSettings(req.body), league, publicCode, creatorUserId, initialDrawState: 'waiting',
+        // Chosen once at creation: 'draft' picks squads by turns and admits nobody after the start.
+        mode: isEnumValue(TOURNAMENT_MODES, req.body.mode) ? req.body.mode : 'standard' });
       const creator = tx.create(Participant, { user: creatorUserId, tournament: game, bankBudget: game.initialBudget, reservedMoney: 0,
         availableMoney: game.initialBudget, totalScore: 0, joinDate: new Date(), createdAt: new Date(), updatedAt: new Date() });
       await translateLeagueRealPlayersValues(league.id!, tx, true);
@@ -754,9 +398,7 @@ async function add(req: Request, res: Response) {
       message: 'tournament created',
       data: item,
     });
-  } catch (error: any) {
-    res.status(500).json({ message: error.message, sqlMessage: error?.sqlMessage, code: error?.code });
-  }
+  } catch (error) { gameError(res, error); }
 }
 
 
@@ -767,22 +409,6 @@ async function start(req: Request, res: Response) {
   } catch (error) { gameError(res, error); }
 }
 
-async function syncPostponedMatches(req: Request, res: Response) {
-  try {
-    const id = parseId(req.params.id);
-    if (!Number.isFinite(id)) {
-      res.status(400).json({ message: 'invalid tournament id' });
-      return;
-    }
-
-    const pending = await syncPostponedMatchesAndPersistPlayerRatings(id);
-    await em.flush();
-
-    res.status(200).json({ message: 'postponed matches sync executed', pending });
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
-}
 
 
 
@@ -869,31 +495,56 @@ async function settleMarketAndRefreshByLeague(req: Request, res: Response) {
 async function update(req: Request, res: Response) {
   try {
     const id = parseId(req.params.id);
-    const itemToUpdate = await em.getReference(Tournament, id);
-
-    if (req.body.sanitizeTournamentInput.status !== undefined && !isEnumValue(TOURNAMENT_STATUSES, req.body.sanitizeTournamentInput.status)) {
-      res.status(400).json({ message: `status must be one of: ${TOURNAMENT_STATUSES.join(', ')}` });
-      return;
-    }
-
-    em.assign(itemToUpdate, req.body.sanitizeTournamentInput);
-    await em.flush();
+    const { clauseWaitDays, sportId, competitionId, ...input } = req.body.sanitizeTournamentInput;
+    const settings = tournamentSettings(req.body);
+    if (input.status !== undefined && !isEnumValue(TOURNAMENT_STATUSES, input.status)) throw new GameRuleError('Estado de torneo inválido.', 400);
+    const itemToUpdate = await orm.em.fork().transactional(async tx => {
+      const tournament = await lockTournament(tx, id);
+      if (input.league !== undefined && entityId(input.league) !== entityId(tournament.league)) {
+        throw new GameRuleError('La liga de un torneo existente no se puede cambiar.');
+      }
+      if (settings.transferMode !== undefined && tournament.initialDrawState !== 'waiting' && settings.transferMode !== tournament.transferMode) {
+        throw new GameRuleError('La modalidad de transferencias se puede cambiar hasta el arranque.');
+      }
+      if (settings.participantLimit != null && (await tx.find(Participant, { tournament, retiredAt: null })).length > settings.participantLimit) {
+        throw new GameRuleError('El cupo no puede ser menor al número de participantes activos.');
+      }
+      // Waiting days count from the start (draw); a tournament still in the lobby recalculates them on start.
+      const clauseBase = tournament.initialDrawCompletedAt ?? tournament.creationDate;
+      if (clauseWaitDays != null) input.clauseEnableDate = new Date(new Date(clauseBase).getTime() + Math.max(0, clauseWaitDays) * 86_400_000);
+      return tx.assign(tournament, { ...input, ...settings });
+    });
     res.status(200).json({ message: 'tournament updated', data: itemToUpdate });
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { gameError(res, error); }
 }
 
 async function remove(req: Request, res: Response) {
   try {
-    const id = parseId(req.params.id);
-    const item = em.getReference(Tournament, id);
-    em.remove(item);
-    await em.flush();
+    await deleteTournament(orm.em.fork(), parseId(req.params.id), req.authUser!);
     res.status(200).json({ message: 'tournament deleted' });
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
+  } catch (error) { gameError(res, error); }
 }
 
-export { sanitizeTournamentInput, findAll, findOne, findOneByPublicCode, getMatchdayAutomationSchedule, add, update, remove, start, syncPostponedMatches, syncPostponedMatchesAndPersistPlayerRatings, sumEndOfMatchdayPoints, settleMarketAndRefreshByLeague, translateLeagueRealPlayersValues };
+async function organizerSettings(req: Request, res: Response) {
+  try {
+    const data = await manageTournament(orm.em.fork(), parseId(req.params.id), req.body, req.authUser!);
+    res.json({ data });
+  } catch (error) { gameError(res, error); }
+}
+
+async function changeOrganizer(req: Request, res: Response) {
+  try {
+    const data = await handOverTournament(orm.em.fork(), parseId(req.params.id), Number(req.body.participantId), req.authUser!);
+    res.json({ data });
+  } catch (error) { gameError(res, error); }
+}
+
+export async function summary(req: Request, res: Response) {
+  try {
+    const tournament = await em.findOneOrFail(Tournament, { id: parseId(req.params.id), ...readScope(req.authUser!, 'tournaments') });
+    const data = await matchdaySummary(em, tournament, parseId(req.params.matchdayId));
+    res.json({ data });
+  } catch (error) { gameError(res, error); }
+}
+
+export { sanitizeTournamentInput, findAll, findOne, findOneByPublicCode, getMatchdayAutomationSchedule, add, update, remove, start, organizerSettings, changeOrganizer, sumEndOfMatchdayPoints, settleMarketAndRefreshByLeague, translateLeagueRealPlayersValues };

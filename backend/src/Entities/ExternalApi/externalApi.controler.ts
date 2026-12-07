@@ -1,5 +1,5 @@
 import { evolveLeaguePrices } from '../../shared/services/playerPrices.service.js';
-import { sportsMatchStatus } from '../../automation/closure-policy.js';
+import { closureTime, sportsMatchStatus } from '../../automation/closure-policy.js';
 import { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { orm } from '../../shared/db/orm.js';
@@ -78,6 +78,7 @@ interface BuildCompetitionFixtureJobState extends BuildCompetitionFixtureJobSnap
 const syncPlayedResultsJobs = new Map<string, SyncPlayedResultsJobState>();
 const buildCompetitionFixtureJobs = new Map<string, BuildCompetitionFixtureJobState>();
 const runningRankingsCompetitions = new Set<number>();
+const rankingsJobs = new Map<string, { status: 'running' | 'completed' | 'failed'; error?: string }>();
 const MAX_SYNC_RESULTS_JOBS_TRACKED = 100;
 const MAX_BUILD_FIXTURE_JOBS_TRACKED = 50;
 const SYNC_RESULTS_CONCURRENCY = 4;
@@ -251,6 +252,7 @@ async function persistFixtureCompetitionInDb(
       });
     }
 
+    const roundMatches: GameMatch[] = [];
     let hasPostponedMatches = false;
     let hasInProgressMatches = false;
     let hasScheduledMatches = false;
@@ -290,10 +292,11 @@ async function persistFixtureCompetitionInDb(
         existing.homeScore = homeScore;
         existing.awayScore = awayScore;
         existing.status = sportsMatchStatus(fixtureMatch.statusText);
+        roundMatches.push(existing);
         continue;
       }
 
-      em.create(GameMatch, {
+      const created = em.create(GameMatch, {
         matchday,
         league,
         externalApiId: String(gameId),
@@ -306,8 +309,14 @@ async function persistFixtureCompetitionInDb(
         homeScore,
         awayScore,
       } as any);
+      roundMatches.push(created);
       createdMatches += 1;
     }
+
+    // Same rule as the automatic closure: pending/rescheduled matches are recovered separately and never
+    // delay the regular closure of their original date.
+    const regularClosure = closureTime(roundMatches);
+    if (regularClosure && !matchday.closureCompletedAt) matchday.autoUpdateAt = regularClosure;
 
     if (hasPostponedMatches) {
       const fallbackAnchor = matchday.autoUpdateAt ?? new Date(endDate.getTime() + (4 * 60 * 60 * 1000));
@@ -1383,24 +1392,43 @@ async function getSportsApiProRankingsWithLocalPerformances(req: Request, res: R
       competitionId,
     });
   }
-
-  if (runningRankingsCompetitions.has(competitionId)) {
-    return res.status(409).json({
-      message: 'rankings process already running for competition',
-      competitionId,
-    });
+  let matchIds: number[] | undefined;
+  const matchdayId = req.body?.matchdayId;
+  if (matchdayId !== undefined) {
+    if (!Number.isSafeInteger(matchdayId) || matchdayId <= 0) return res.status(400).json({ message: 'Fecha local inválida.' });
+    const date = await em.findOne(Matchday, { id: matchdayId, league: { idEnApi: competitionId } });
+    if (!date) return res.status(404).json({ message: 'La fecha no pertenece a la competición.' });
+    const matches = await em.find(GameMatch, { matchday: date, status: 'finalizado' });
+    if (!matches.length) return res.status(409).json({ message: 'La fecha no tiene partidos finalizados.' });
+    matchIds = matches.map(match => match.id!);
+    if (runningRankingsCompetitions.has(competitionId)) return res.status(409).json({ message: 'Ya hay una recuperación en curso.' });
   }
 
   // Responde inmediatamente
-  res.status(202).json({ message: 'processing started', competitionId });
+  const jobId = randomUUID();
+  const job: { status: 'running' | 'completed' | 'failed'; error?: string } = { status: 'running' };
+  if (rankingsJobs.size >= 100) {
+    const finished = [...rankingsJobs].find(([, row]) => row.status !== 'running');
+    if (finished) rankingsJobs.delete(finished[0]);
+  }
+  rankingsJobs.set(jobId, job);
+  res.status(202).json({ message: 'processing started', jobId, competitionId, matchdayId, matches: matchIds?.length });
 
   // Procesa en background con su propio em forkeado
-  void runRankingsProcessWithCompetitionLock(competitionId).catch((err: any) => {
+  void runRankingsProcessWithCompetitionLock(competitionId, matchIds).then(() => { job.status = 'completed'; }).catch((err: any) => {
+    job.status = 'failed';
+    job.error = err?.message ?? 'Falló la recuperación de notas.';
     console.error(`[rankings][competition=${competitionId}] background run failed:`, err?.message ?? err);
   });
 }
 
-async function runRankingsProcessWithCompetitionLock(competitionId: number): Promise<void> {
+export function getRankingsJob(req: Request, res: Response) {
+  const job = rankingsJobs.get(String(req.params.jobId));
+  if (!job) return res.status(404).json({ message: 'No se encontró la recuperación de notas.' });
+  return res.json({ data: job });
+}
+
+async function runRankingsProcessWithCompetitionLock(competitionId: number, matchIds?: number[]): Promise<void> {
   if (runningRankingsCompetitions.has(competitionId)) {
     return;
   }
@@ -1408,7 +1436,7 @@ async function runRankingsProcessWithCompetitionLock(competitionId: number): Pro
   runningRankingsCompetitions.add(competitionId);
   try {
     const forkedEm = orm.em.fork();
-    await processRankingsInBackground(competitionId, forkedEm);
+    await processRankingsInBackground(competitionId, forkedEm, matchIds ? { matchIds, strict: true } : undefined);
   } catch (err: any) {
     console.error('[rankings-background] error:', err?.message ?? err);
     throw err;
@@ -1522,17 +1550,16 @@ async function processRankingsInBackground(competitionId: number, localEm: typeo
           continue;
         }
 
-        const ratingRaw = statistics.rating;
-        const rating = typeof ratingRaw === 'number'
-          ? ratingRaw
-          : Number.parseFloat(String(ratingRaw ?? '0'));
-        const normalizedRating = Number.isFinite(rating) ? rating : 0;
-
         const perfKey = `${(realPlayer as any).id}_${match.id}`;
         const performance = performanceMap.get(perfKey);
+        const ratingRaw = statistics.rating;
+        const rating = typeof ratingRaw === 'number' || (typeof ratingRaw === 'string' && ratingRaw.trim())
+          ? Number(ratingRaw) : NaN;
+        if (!Number.isFinite(rating) && performance && Number.isFinite(performance.pointsObtained)) continue;
+        const normalizedRating = Number.isFinite(rating) ? rating : 0;
 
         if (!performance) {
-          localEm.create(PlayerPerformance, {
+          const created = localEm.create(PlayerPerformance, {
             realPlayer,
             matchday: match.matchday,
             league: match.matchday.league,
@@ -1540,6 +1567,7 @@ async function processRankingsInBackground(competitionId: number, localEm: typeo
             pointsObtained: normalizedRating,
             updateDate: new Date(),
           } as any);
+          performanceMap.set(perfKey, created);
           createdPerformances += 1;
         } else {
           performance.pointsObtained = normalizedRating;

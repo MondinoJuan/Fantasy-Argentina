@@ -4,7 +4,7 @@ import { moduleUrl } from './helpers/load-ts-module.mjs';
 import { gameStore, service } from './helpers/game-store.mjs';
 
 const rules = await import(moduleUrl(new URL('../src/shared/domain/game-rules.ts', import.meta.url)));
-const { writeBid, writeNegotiation, quickSell, buyClause, shieldPlayer, retireParticipant } = await service('gameCommands');
+const { writeBid, writeNegotiation, quickSell, buyClause, shieldPlayer, retireParticipant, settlePendingTransfers } = await service('gameCommands');
 const { saveSquad } = await service('squadCommands');
 const { initializeGameIntegrity } = await service('gameEconomy');
 const actor = id => ({ id, type: 'USER' });
@@ -32,6 +32,62 @@ test('retirement preserves participants, squads, offers and ledger while releasi
   assert.equal(db.members[0].retiredAt, undefined);
 });
 
+test('a released player transfers the existing clause and accumulated shielding when reassigned', async () => {
+  const db = gameStore();
+  const clause = db.add('PlayerClause', { tournament: db.tournament, dependantPlayer: db.dependant,
+    ownerParticipant: db.members[0], baseClause: 4e6, additionalShieldingClause: 2e6, totalClause: 6e6 });
+  await retireParticipant(db.em, 1, 1, actor(1));
+  const { gameTransaction } = await service('gameEconomy');
+  await gameTransaction(db.em, 1, 'late-entry', async () => {
+    db.squads[2].substitutesRealPlayersIds = [1];
+  });
+  assert.equal(clause.ownerParticipant.id, 3);
+  const result = await buyClause(db.em, { tournamentId: 1, buyerParticipantId: 2, sellerParticipantId: 3, dependantPlayerId: 1 }, actor(2));
+  assert.equal(result.amount, 6e6);
+  assert.equal(clause.ownerParticipant.id, 2);
+});
+
+test('repeated offer updates the existing negotiation and reserves only the new amount', async () => {
+  const db = gameStore();
+  const first = await writeNegotiation(db.em, offer(2, 3e6), actor(2));
+  const second = await writeNegotiation(db.em, offer(2, 20e6), actor(2));
+  assert.equal(second.id, first.id);
+  assert.equal(count(db, 'Negotiation'), 1);
+  assert.deepEqual(balance(db.members[1]), [20e6, 20e6, 0]);
+});
+
+test('deferred negotiation holds funds and ownership until the correct date closes', async () => {
+  const db = gameStore();
+  db.tournament.transferMode = 'deferred';
+  db.date.startDate = new Date(Date.now() - 3_600_000);
+  const negotiation = await writeNegotiation(db.em, offer(2, 3e6), actor(2));
+  await writeNegotiation(db.em, {}, actor(1), negotiation.id, 'accept');
+  assert.equal(negotiation.effectiveDate, undefined);
+  assert.deepEqual(balance(db.members[1]), [20e6, 3e6, 17e6]);
+  assert.deepEqual(db.squads[0].startingRealPlayersIds.filter(Boolean), [1]);
+  await assert.rejects(quickSell(db.em, 1, 1, actor(1)), /transferencia pendiente/);
+  const { gameTransaction } = await service('gameEconomy');
+  await gameTransaction(db.em, 1, 'closure', (tx, tournament) => settlePendingTransfers(tx, tournament, db.date));
+  await gameTransaction(db.em, 1, 'closure', (tx, tournament) => settlePendingTransfers(tx, tournament, db.date));
+  assert.ok(negotiation.effectiveDate instanceof Date);
+  assert.deepEqual(balance(db.members[1]), [17e6, 0, 17e6]);
+  assert.deepEqual(balance(db.members[0]), [23e6, 0, 23e6]);
+  assert.deepEqual(db.squads[1].substitutesRealPlayersIds, [1]);
+});
+
+test('retirement cancels a deferred clause and returns its reservation', async () => {
+  const db = gameStore();
+  db.tournament.transferMode = 'deferred';
+  db.tournament.allowClauseExecutionDuringMatchday = true;
+  db.date.startDate = new Date(Date.now() - 3_600_000);
+  const result = await buyClause(db.em, { tournamentId: 1, buyerParticipantId: 2, sellerParticipantId: 1, dependantPlayerId: 1 }, actor(2));
+  assert.equal(result.deferred, true);
+  assert.equal(db.members[1].reservedMoney, 4e6);
+  await retireParticipant(db.em, 1, 1, actor(1));
+  assert.equal(count(db, 'PendingTransfer'), 0);
+  assert.deepEqual(balance(db.members[1]), [20e6, 0, 20e6]);
+});
+
 test('money uses exact integer units, rejects non-finite/negative/fractional values and detects inconsistent balances', () => {
   for (const amount of [NaN, Infinity, -1, 0.5, '100', Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => rules.money(amount));
   assert.equal(rules.money(0, true), 0);
@@ -56,9 +112,11 @@ test('bid create/edit/retry/cancel changes only the required reserve and preserv
   assert.deepEqual(balance(p), [20e6, 2e6, 18e6]);
   row.bidDate = new Date('2020-01-01');
   await writeBid(db.em, { offeredAmount: 3e6 }, actor(2), row.id);
-  assert.deepEqual(balance(p), [20e6, 3e6, 17e6]); assert.equal(row.bidDate.getUTCFullYear(), 2020);
+  assert.deepEqual(balance(p), [20e6, 3e6, 17e6]); assert.notEqual(row.bidDate.getUTCFullYear(), 2020);
   const events = count(db, 'Transaction');
+  row.bidDate = new Date('2021-01-01');
   await writeBid(db.em, { offeredAmount: 3e6 }, actor(2), row.id);
+  assert.equal(row.bidDate.getUTCFullYear(), 2021);
   assert.equal(count(db, 'Transaction'), events);
   await writeBid(db.em, {}, actor(2), row.id, true);
   await writeBid(db.em, {}, actor(2), row.id, true);

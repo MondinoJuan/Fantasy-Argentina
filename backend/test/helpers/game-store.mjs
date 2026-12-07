@@ -1,7 +1,7 @@
 import { moduleUrl, dataUrl } from './load-ts-module.mjs';
 
-const names = ['League', 'Tournament', 'Participant', 'ParticipantSquad', 'RealPlayer', 'RealPlayerLeagueValue', 'Matchday', 'GameMatch',
-  'PlayerPerformance', 'MatchdayMarket', 'Bid', 'Negotiation', 'DependantPlayer', 'PlayerClause', 'Shielding', 'PlayerOwnership', 'OwnershipMovement', 'Transaction'];
+const names = ['League', 'UltSeason', 'Tournament', 'Participant', 'ParticipantSquad', 'RealPlayer', 'RealPlayerLeagueValue', 'Matchday', 'GameMatch',
+  'PlayerPerformance', 'MatchdayMarket', 'Bid', 'Negotiation', 'PendingTransfer', 'DependantPlayer', 'PlayerClause', 'Shielding', 'PlayerOwnership', 'OwnershipMovement', 'Transaction', 'DraftPick'];
 const classesUrl = dataUrl(names.map(name => `export class ${name} {}`).join('\n'));
 const classes = await import(classesUrl);
 export const aliases = new Map([
@@ -38,7 +38,8 @@ function snapshot(value) {
 }
 const relations = { league: 'League', tournament: 'Tournament', participant: 'Participant', owner: 'Participant', buyerParticipant: 'Participant', sellerParticipant: 'Participant',
   ownerParticipant: 'Participant', previousOwner: 'Participant', nextOwner: 'Participant', realPlayer: 'RealPlayer', dependantPlayer: 'DependantPlayer',
-  match: 'GameMatch', matchday: 'Matchday', matchdayMarket: 'MatchdayMarket', ownership: 'PlayerOwnership', playerClause: 'PlayerClause' };
+  match: 'GameMatch', matchday: 'Matchday', matchdayMarket: 'MatchdayMarket', ownership: 'PlayerOwnership', playerClause: 'PlayerClause',
+  buyer: 'Participant', seller: 'Participant', negotiation: 'Negotiation' };
 
 /** MySQL boundary substitute. Serializes transactions, restores all objects on rollback, resolves FK identities. */
 export function gameStore() {

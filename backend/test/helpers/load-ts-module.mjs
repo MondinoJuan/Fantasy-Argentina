@@ -13,6 +13,7 @@ export function moduleUrl(file, aliases = new Map(), cache = new Map()) {
   output = output.replace(/from\s+['"]([^'"]+)['"]/g, (_, specifier) => {
     const alias = aliases.get(specifier) ?? aliases.get(new URL(specifier, file).href);
     if (alias) return `from '${alias}'`;
+    if (specifier === 'node:async_hooks') return `from 'node:async_hooks'`; // Node built-in without persistence or network.
     if (specifier.startsWith('.')) return `from '${moduleUrl(new URL(specifier.replace(/\.js$/, '.ts'), file), aliases, cache)}'`;
     throw new Error(`Unmocked dependency: ${specifier}`);
   });

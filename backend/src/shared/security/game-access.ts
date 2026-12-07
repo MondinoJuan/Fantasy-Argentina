@@ -27,7 +27,8 @@ export function readScope(actor: Actor, resource: string, tournamentId?: unknown
     return { $and: [readScope(actor, resource), scope] };
   }
   if (actor.type === 'SUPERADMIN') return {};
-  const tournament = { participants: { user: actor.id, retiredAt: null } };
+  // Retired members keep read-only access to their history; every mutation still requires an active participant.
+  const tournament = { participants: { user: actor.id } };
   if (resource === 'tournaments') return tournament;
   if (resource === 'participants') return { tournament };
   if (['participant-squads', 'participant-matchday-points', 'player-points-breakdowns', 'matchday-lineups'].includes(resource)) {
@@ -96,7 +97,19 @@ export async function authorizeGameRequest(
   if (resource === 'tournaments' && method === 'POST' && !idPart) {
     bindUser(body, 'creatorUserId', actor);
     return select(body, ['creatorUserId', 'name', 'league', 'leagueId', 'sport', 'sportId', 'competitionId',
-      'initialBudget', 'squadSize', 'status', 'clauseWaitDays', 'allowSquadChangesDuringMatchday', 'allowClauseExecutionDuringMatchday']);
+      'initialBudget', 'squadSize', 'clauseWaitDays', 'allowSquadChangesDuringMatchday', 'allowClauseExecutionDuringMatchday',
+      'transferMode', 'participantLimit', 'startAllowedAt', 'registrationClosesAt', 'registrationOpen', 'mode']);
+  }
+  if (resource === 'tournaments' && idPart && ((method === 'DELETE' && !action)
+    || (method === 'PATCH' && action === 'organizer') || (method === 'POST' && action === 'organizer'))) {
+    const tournament = await get(resource, idPart);
+    if (tournament.creatorUserId !== actor.id) deny();
+    return select(body, ['transferMode', 'participantLimit', 'startAllowedAt', 'registrationClosesAt', 'registrationOpen', 'participantId']);
+  }
+  if (resource === 'tournaments' && method === 'POST' && (action === 'ready' || action === 'draft-pick')) {
+    // Membership, turn and lobby state are verified by the draft service inside its transaction.
+    if (!await store.visible(resource, entityId(idPart), actor)) deny();
+    return action === 'ready' ? { ready: body.ready === true } : { realPlayerId: entityId(body.realPlayerId) };
   }
   if (resource === 'tournaments' && method === 'POST' && action === 'start') {
     const tournament = await get(resource, idPart);
@@ -107,6 +120,12 @@ export async function authorizeGameRequest(
     if (method === 'POST' && ['join-by-code', 'leave-tournament'].includes(idPart)) {
       bindUser(body, 'userId', actor);
       return select(body, idPart === 'join-by-code' ? ['userId', 'tournamentCode'] : ['userId', 'tournamentId']);
+    }
+    if (method === 'POST' && action === 'hide') {
+      const participant = await get('participants', idPart);
+      if (entityId(participant.user) !== actor.id) deny();
+      if (!participant.retiredAt) throw new AccessError(409, 'Solo podés quitar de tu lista los torneos de los que te retiraste.');
+      return {};
     }
     if (method === 'POST' && action === 'quick-sell-player') {
       await ownParticipant(idPart);
@@ -220,15 +239,16 @@ export async function authorizeGameRequest(
   deny(); // New mutation endpoints require an explicit policy.
 }
 
-/** DTO for sealed bids: competitors expose only identity/count metadata, never their amount. */
+/** DTO for sealed bids: rivals only see that an offer exists (to count them), never who made it or its amount. */
 export function publicBid(bid: any, actor: Actor) {
   const participantId = entityId(bid.participant);
   const ownsBid = bid.participant?.user && entityId(bid.participant.user) === actor.id;
   const result: Record<string, any> = {
-    id: bid.id, participant: { id: participantId }, tournament: { id: entityId(bid.tournament) },
+    id: bid.id, tournament: { id: entityId(bid.tournament) },
     realPlayer: { id: entityId(bid.realPlayer) }, matchdayMarket: { id: entityId(bid.matchdayMarket) }, status: bid.status,
   };
   if (actor.type === 'SUPERADMIN' || ownsBid) {
+    result.participant = { id: participantId };
     result.offeredAmount = bid.offeredAmount;
     result.bidDate = bid.bidDate;
     result.cancellationDate = bid.cancellationDate;
@@ -240,7 +260,8 @@ export function publicParticipant(participant: any, actor: Actor) {
   const result = select(participant, ['id', 'bankBudget', 'reservedMoney', 'availableMoney', 'totalScore', 'joinDate', 'playingSince', 'retiredAt', 'createdAt', 'updatedAt']);
   result.user = { id: entityId(participant.user), username: participant.user?.username };
   result.tournament = { id: entityId(participant.tournament), name: participant.tournament?.name };
-  if (actor.type !== 'SUPERADMIN' && entityId(participant.user) !== actor.id) {
+  if (actor.type === 'SUPERADMIN' || entityId(participant.user) === actor.id) result.hiddenAt = participant.hiddenAt ?? null;
+  else {
     delete result.availableMoney;
     delete result.reservedMoney;
   }

@@ -41,6 +41,7 @@ export class RivalsRealPlayerListComponent implements OnChanges {
   @Input() highlighted = false;
 
   @Output() updated = new EventEmitter<void>();
+  @Output() operationNotice = new EventEmitter<string>();
 
   expanded = false;
 
@@ -155,8 +156,9 @@ export class RivalsRealPlayerListComponent implements OnChanges {
       buyerParticipantId: this.loggedParticipantId,
       sellerParticipantId: this.participantId,
     }).subscribe({
-      next: () => {
+      next: (response: any) => {
         this.closeModal();
+        if (response?.data?.deferred) this.operationNotice.emit('Importe reservado. La cláusula se aplicará al cierre de la fecha.');
         this.updated.emit();
       },
       error: (error: any) => {
@@ -286,9 +288,10 @@ export class RivalsRealPlayerListComponent implements OnChanges {
 
     const existingNegotiation = this.findExistingNegotiation(this.selectedPlayer.dependantPlayerId);
     const buyerAvailable = Number(buyer?.availableMoney ?? 0);
+    const reserved = Number(existingNegotiation?.reservedAmount ?? 0);
 
-    if (amount >= buyerAvailable) {
-      this.modalError = 'El monto debe ser menor a tu dinero disponible.';
+    if (amount - reserved > buyerAvailable) {
+      this.modalError = 'El monto supera tu dinero disponible.';
       return;
     }
 
@@ -353,7 +356,7 @@ export class RivalsRealPlayerListComponent implements OnChanges {
   }
 
   private findExistingNegotiation(dependantPlayerId: number): any | null {
-    const participantNegotiations = this.participant?.relatedNegotiations ?? [];
+    const participantNegotiations = this.participantById.get(this.participantId)?.relatedNegotiations ?? [];
     return participantNegotiations.find((item: any) =>
       this.extractId(item?.dependantPlayer) === dependantPlayerId
       && this.extractId(item?.buyerParticipant) === this.loggedParticipantId

@@ -3,6 +3,12 @@ export type UserType = (typeof USER_TYPES)[number];
 
 export const TOURNAMENT_STATUSES = ['active', 'inactive', 'finished', 'archived'] as const;
 export type TournamentStatus = (typeof TOURNAMENT_STATUSES)[number];
+export const TRANSFER_MODES = ['immediate', 'deferred'] as const;
+export const TOURNAMENT_MODES = ['standard', 'draft'] as const;
+export type TournamentMode = (typeof TOURNAMENT_MODES)[number];
+/** Tournaments whose squads are final and take part in closures, scoring, markets and prizes. */
+export const PLAYING_DRAW_STATES = ['completed', 'legacy'] as const;
+export type TransferMode = (typeof TRANSFER_MODES)[number];
 
 export const MATCHDAY_STATUSES = ['scheduled', 'upcoming', 'in_progress', 'completed', 'postponed', 'cancelled'] as const;
 export type MatchdayStatus = (typeof MATCHDAY_STATUSES)[number];

@@ -8,6 +8,8 @@ import { requestSportsApiPro } from '../../integrations/sportsapipro/sportsapipr
 import { PLAYER_POSITIONS, isEnumValue } from '../../shared/domain-enums.js';
 import { upsertRealPlayerLeagueTranslatedValue } from '../RealPlayerLeagueValue/realPlayerLeagueValue.service.js';
 import { getTeamIdsByLeague } from '../RealTeamLeagueParticipation/realTeamLeagueParticipation.service.js';
+import { catalogTournamentId, tournamentRealPlayerIds } from '../../shared/services/tournamentCatalog.service.js';
+import { leaguePriceLimits, translatePlayerPrice } from '../../shared/domain/player-prices.js';
 
 const em = orm.em;
 
@@ -201,7 +203,9 @@ function sanitizeRealPlayerInput(req: Request, res: Response, next: NextFunction
 
 async function findAll(req: Request, res: Response) {
   try {
-    const items = await em.find(RealPlayer, {}, { populate: ['realTeam'] });
+    const tournamentId = catalogTournamentId(req.query as any);
+    const where = tournamentId ? { id: { $in: (await tournamentRealPlayerIds(em as any, tournamentId)).playerIds } } : {};
+    const items = await em.find(RealPlayer, where, { populate: ['realTeam'] });
     res.status(200).json({ message: 'found all real players', data: items });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -328,10 +332,12 @@ function normalizePosition(positionRaw: unknown): "goalkeeper" | "defender" | "m
   if (value === 'd' || value === 'df') return 'defender';
   if (value === 'm' || value === 'mf') return 'midfielder';
   if (value === 'f' || value === 'fw') return 'forward';
-  if (value.includes('goal') || value.includes('keeper') || value.includes('gk')) return 'goalkeeper';
-  if (value.includes('def') || value.includes('back')) return 'defender';
-  if (value.includes('mid')) return 'midfielder';
-  if (value.includes('for') || value.includes('att') || value.includes('strik') || value.includes('wing')) return 'forward';
+  if (value.includes('goal') || value.includes('keeper') || value.includes('gk') || value.includes('arquer') || value.includes('porter')) return 'goalkeeper';
+  // "Defensive Midfielder" contains "def": the midfield check must come first.
+  if (value.includes('mid') || value.includes('medio') || value.includes('volante')) return 'midfielder';
+  if (value.includes('def') || value.includes('back') || value.includes('lateral') || value.includes('zaguer')) return 'defender';
+  if (value.includes('for') || value.includes('att') || value.includes('strik') || value.includes('wing') || value.includes('delanter') || value.includes('extrem')) return 'forward';
+  if (value) console.warn(`[real-players] posición desconocida "${value}", se asigna mediocampista`);
   return 'midfielder';
 }
 
@@ -604,15 +610,7 @@ async function runTranslatePricesJob(jobId: string): Promise<void> {
       throw new Error(`league not found: ${job.leagueId}`);
     }
 
-    const defaultMin = 1_000_000;
-    const defaultMax = 7_000_000;
-    const hasValidConfiguredLimits =
-      typeof league.limiteMin === 'number' && Number.isFinite(league.limiteMin) &&
-      typeof league.limiteMax === 'number' && Number.isFinite(league.limiteMax) &&
-      league.limiteMax > league.limiteMin;
-
-    const limiteMin = hasValidConfiguredLimits ? Number(league.limiteMin) : defaultMin;
-    const limiteMax = hasValidConfiguredLimits ? Number(league.limiteMax) : defaultMax;
+    const { min: limiteMin, max: limiteMax, configured: hasValidConfiguredLimits } = leaguePriceLimits(league);
 
     const realTeamsIds = await getTeamIdsByLeague(jobEm as any, job.leagueId);
 
@@ -646,19 +644,10 @@ async function runTranslatePricesJob(jobId: string): Promise<void> {
         continue;
       }
 
-      let translatedValue: number;
-
-      if (valueReal_MaxDeLeague === valueReal_MinDeLeague || valueReal_dePlayer === valueReal_MinDeLeague) {
-        translatedValue = limiteMin;
-      } else {
-        const normalized = (valueReal_dePlayer - valueReal_MinDeLeague) / (valueReal_MaxDeLeague - valueReal_MinDeLeague);
-        const translated = limiteMin + (normalized * (limiteMax - limiteMin));
-        const clamped = Math.max(limiteMin, Math.min(limiteMax, translated));
-        translatedValue = Number.isFinite(clamped) ? clamped : limiteMin;
-      }
-
-      await upsertRealPlayerLeagueTranslatedValue(jobEm, { realPlayer: player, league, translatedValue });
-      updated += 1;
+      const translatedValue = translatePlayerPrice(valueReal_dePlayer, valueReal_MinDeLeague, valueReal_MaxDeLeague, limiteMin, limiteMax);
+      // Players that already have a price keep it (and its evolution); only missing prices are filled.
+      const row = await upsertRealPlayerLeagueTranslatedValue(jobEm, { realPlayer: player, league, translatedValue });
+      if (row.translatedValue === translatedValue) updated += 1;
     }
 
     await jobEm.flush();

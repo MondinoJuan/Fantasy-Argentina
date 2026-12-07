@@ -16,6 +16,10 @@ export function closureTime(matches: ClosureMatch[]): Date | null {
   return hoursAfter(new Date(Math.max(...starts.map(start => start.getTime()))), 5);
 }
 
+export function matchdayBidDeadline(matchday: { autoUpdateAt?: Date | null }, matches: ClosureMatch[]): Date | null {
+  return matchday.autoUpdateAt ?? closureTime(matches);
+}
+
 /** Live matches also have scores: only an explicit terminal status confirms the final whistle. */
 export function sportsMatchStatus(raw: unknown): 'scheduled' | 'in_progress' | 'finalizado' | 'postponed' | 'cancelled' {
   const status = String(raw ?? '').trim().toLowerCase();

@@ -6,7 +6,7 @@ Web para jugar al fútbol fantasy con amigos: torneos privados, jugadores exclus
 
 - `Reglas.md`: reglamento acordado y decisiones de producto.
 - `Paso a paso.md`: flujos actuales, configuración existente y pendientes técnicos.
-- `docs/SORTEO_Y_SALA_DE_ESPERA.md`: arranque por el creador, promedio de notas e ingresos tardíos con once libres.
+- `docs/SORTEO_Y_SALA_DE_ESPERA.md`: arranque por el creador, promedio de cotizaciones e ingresos tardíos con once libres.
 - `docs/PRECIOS_EXPERIENCIA_Y_PRIVACIDAD.md`: correcciones 7–9, sorteo equilibrado, precios, interfaz, retiros y consultas locales.
 - `docs/SEGURIDAD.md`: permisos y privacidad de la API.
 - `docs/ECONOMIA_Y_PLANTELES.md`: correcciones 3, 4 y 5, reservas, movimientos, propiedad y puestos.
@@ -37,7 +37,7 @@ Las colecciones deportivas locales pueden seguir descargándose completas. Las c
 - Blindaje: por cada unidad invertida, la cláusula aumenta dos.
 - Venta rápida: 70 % del valor de mercado.
 - Empates de puntos: mismo premio económico para quienes empaten.
-- Los torneos nuevos abren una sala de espera. El creador pulsa Arrancar torneo y se reparten once a todos, equilibrando el promedio de las notas deportivas locales. Quienes ingresen después reciben once aleatorios libres del torneo.
+- Los torneos nuevos abren una sala de espera. El creador pulsa Arrancar torneo y se reparten once a todos, equilibrando el promedio de la cotización de los jugadores en la liga. Quienes ingresen después reciben once aleatorios libres del torneo.
 
 Estas reglas son el objetivo funcional. Los desajustes pendientes del código están identificados en `Paso a paso.md`; documentar una decisión no significa que ya se haya implementado.
 
@@ -45,13 +45,19 @@ Estas reglas son el objetivo funcional. Los desajustes pendientes del código es
 
 La creación ya permite elegir nombre, liga, presupuesto, días de espera para las cláusulas, cambios de alineación durante la fecha y ejecución de cláusulas durante la fecha. Esos parámetros están conectados al formulario, al backend y a la entidad `Tournament`.
 
-La selección de transferencias inmediatas/diferidas es un requisito confirmado; no se encontró un campo específico para esa modalidad en la configuración actual. Su implementación queda para la corrección correspondiente.
+La creación permite elegir transferencias inmediatas o diferidas al cierre. El organizador puede configurar cupo, arranque e inscripciones, delegar y eliminar el torneo. Desde el ranking de una fecha cerrada se puede copiar el resumen o compartir un enlace con otros participantes.
 
 La puntuación utiliza alineaciones históricas. Si se permiten cambios durante la fecha, cada partido usa la alineación vigente al comenzar ese partido. Aplicar `backend/migrations/20261017_02_historical_lineups.sql` antes de arrancar la versión con historial; ver la guía de alineaciones históricas para bases existentes.
 
 El cierre automático también requiere `backend/migrations/20261017_03_matchday_closure.sql`. La economía y propiedad requieren además la comprobación previa y migración `20261017_04_economy_ownership`; ver la guía de economía y planteles. El backend debe permanecer en ejecución; los trabajos y reintentos se guardan en MySQL. Ver `docs/CIERRE_AUTOMATICO.md` antes de activarlo en una base con cierres anteriores.
 
 Las correcciones 7–9 requieren además las migraciones `20261017_05_price_evolution.sql` y `20261017_06_retired_participants.sql`. La sala de espera requiere también `20261017_07_tournament_lobby.sql`; preserva los torneos anteriores como iniciados. No se ejecutaron contra una base real en esta revisión.
+
+Aplicar `backend/migrations/20261017_08_tournament_management.sql` antes de arrancar la versión con controles del organizador y transferencias diferidas. Los torneos existentes conservan la modalidad inmediata.
+
+Aplicar después `backend/migrations/20261118_09_retired_visibility.sql`: permite que un retirado quite el torneo de su propia lista (solo visual).
+
+La modalidad draft requiere `backend/migrations/20261118_10_draft_mode.sql`. Ver `docs/DRAFT_IMPLEMENTACION.md`. El tiempo real usa SSE y presencia en memoria: el backend debe correr en **una sola instancia**.
 
 ## Desarrollo local
 

@@ -6,9 +6,9 @@ Decisiones acordadas el 17 de octubre de 2026. Este archivo es la referencia fun
 
 Cada usuario puede crear un torneo o unirse mediante su código. `Participant` guarda sus datos dentro del torneo: plantel, presupuesto y puntos.
 
-Al crear el torneo se eligen nombre, liga, presupuesto inicial, días de espera para habilitar cláusulas y permisos para cambiar la alineación o ejecutar cláusulas durante una fecha. Estos controles ya existen.
+Al crear el torneo se eligen nombre, liga, presupuesto inicial, días de espera para habilitar cláusulas y permisos para cambiar la alineación o ejecutar cláusulas durante una fecha. Estos controles ya existen. Los días de espera se cuentan desde el arranque del torneo, no desde su creación. El estado del torneo lo controla el servidor; el usuario no lo elige.
 
-También debe poder elegirse la modalidad de transferencias: inmediatas o diferidas. Esa selección es un requisito confirmado pendiente de conectar al modelo y al formulario actual. El cierre automático se programa a último inicio + 5h y se posterga 4h si un partido sigue en curso; no se añade otra espera obligatoria de cuatro horas a todos los torneos. El instante efectivo de la modalidad diferida debe quedar explícito al implementarla.
+Al crear el torneo se eligen las transferencias inmediatas o diferidas. El cierre automático se programa a último inicio + 5h y se posterga 4h si un partido sigue en curso. El organizador puede fijar el cupo, la fecha mínima de arranque y el cierre de inscripción, cerrar o reabrir inscripciones, delegar la organización y eliminar el torneo.
 
 ## Plantel y alineación
 
@@ -16,20 +16,28 @@ También debe poder elegirse la modalidad de transferencias: inmediatas o diferi
 - En torneos nuevos, crear o inscribirse abre una sala de espera sin jugadores. Cuando el creador pulsa Arrancar torneo se asignan once por participante: 1 arquero, 4 defensores, 4 mediocampistas y 2 delanteros. Después del arranque se admiten nuevos participantes, que reciben once aleatorios excluyendo los planteles y el mercado abierto del torneo.
 - Los suplentes se incorporan mediante el mercado o transferencias.
 - Los jugadores son exclusivos dentro de cada torneo, con una propiedad relacional única. Cada alineación conserva once puestos explícitos, incluso cuando alguno está vacío.
-- El sorteo inicial conjunto equilibra el promedio de las notas deportivas guardadas de los jugadores, sin utilizar sus precios ni la posición de los participantes en el ranking.
+- El sorteo inicial conjunto equilibra el promedio de la cotización de los jugadores en la liga, sin utilizar la posición de los participantes en el ranking.
 - Los cambios de alineación deben guardarse. Durante una fecha se aplica la configuración elegida para el torneo.
 - Sin cambios habilitados, se puntúa la alineación vigente al inicio de la fecha. Con cambios habilitados, cada partido usa la alineación vigente al comenzar ese partido; un cambio posterior no altera puntos de partidos que ya comenzaron.
 - Titulares, puestos y capitán se conservan históricamente. Una compra o venta posterior no modifica esa alineación.
 - Un jugador fuera de posición recibe una penalización de 3 puntos.
 - El capitán duplica sus puntos. El código actual duplica el aporte después de aplicar la penalización; no se cambia esa operación en la corrección de permisos.
 
+## Modalidad draft
+
+Se elige con un switch al crear el torneo. En la sala de espera cada participante marca "Listo" (se pierde si se desconecta); el creador, que también marca "Listo", ve quiénes entraron y arranca cuando todos los presentes están listos. Al arrancar se cierra la inscripción: no entra nadie más.
+
+Se sortea un orden y se elige de a un jugador de la liga por turno, en serpentina (1-2-3, 3-2-1…), con 90 segundos por turno, hasta completar 11. Las elecciones son gratis, públicas y exclusivas. Un turno vencido se saltea; quien tenga faltantes los elige al final en una ronda de recuperación, en el mismo orden. Si sigue desconectado al terminar, el sistema le completa jugadores libres de cotización media al azar. Desconectarse no cancela nada; reconectarse conserva el lugar. Retirarse durante el draft requiere confirmación doble y libera sus jugadores.
+
+No hay límites por puesto: se muestra qué formaciones son posibles. Al terminar se asigna la formación que mejor encaja (se puede cambiar), se publica el mercado y el torneo sigue como uno normal: puntúa desde el fin del draft, las cláusulas cuentan sus días desde ahí y los bloqueos por fecha rigen recién entonces. Durante el draft no se puede administrar el torneo.
+
 ## Mercado y pujas
 
-El mercado de cada fecha contiene **3 jugadores por participante**. Las pujas son a sobre cerrado: cada participante puede consultar su importe y la cantidad de ofertas por jugador; no puede consultar los importes rivales.
+El mercado de cada fecha contiene **3 jugadores por participante**. Las pujas son a sobre cerrado: cada participante puede consultar su importe y la cantidad de ofertas por jugador; no puede consultar los importes rivales ni quién hizo cada oferta.
 
 La oferta mínima es el valor de mercado traducido del jugador. Los importes se expresan en unidades enteras de moneda del juego. El mínimo se redondea hacia arriba si la cotización es fraccionaria. El monto se reserva y continúa formando parte del banco, pero no puede gastarse en otra operación. Al ganar se cobra; al perder o cancelar se libera la reserva.
 
-Gana la mayor oferta válida. A igual importe se aplica la prioridad temporal de la oferta. Una oferta de cero representa cancelación y nunca gana.
+Gana la mayor oferta válida. A igual importe se aplica la prioridad temporal de la oferta: cambiar el importe de una oferta renueva su hora. Una oferta de cero representa cancelación y nunca gana.
 
 ## Cierre, puntos y premios
 
@@ -47,6 +55,8 @@ Las ofertas y contraofertas solo pueden ser gestionadas por sus participantes. R
 
 La modalidad inmediata o diferida se elige al crear el torneo. Transferir un jugador no cambia puntos de fechas previas. Las ofertas del comprador reservan fondos. Una contraoferta del vendedor libera el compromiso previo y el comprador reserva/paga el nuevo monto al aceptarla; el vendedor no puede inmovilizar fondos adicionales ajenos. Rechazar o cancelar libera la reserva correspondiente.
 
+En la modalidad diferida, una negociación aceptada durante una fecha reserva el importe y el cambio de dueño se realiza al cierre confirmado. La compra por cláusula sigue el mismo criterio cuando el torneo permite usarla durante la fecha. Entre fechas se transfieren al instante. Las pujas del mercado se siguen liquidando en su cierre y la venta rápida se acredita enseguida.
+
 ## Compra por cláusula y blindaje
 
 La compra directa por cláusula tiene un precio inicial de **valor traducido + 3.000.000**. Esta fórmula se refiere a la cláusula, no al importe ganador de una puja ni al precio negociado entre participantes.
@@ -63,12 +73,12 @@ Un usuario regular no puede modificar directamente su saldo, su puntaje, roles o
 
 ## Ejecución automática y postergados
 
-El cierre aplica a todos los torneos de la liga, cinco horas después del último inicio previsto de los partidos regulares, con reintento cuatro horas después si alguno sigue en curso: ratings, pujas, puntos/rankings, mercado siguiente y premios, en ese orden. Los pendientes se revisan en cada cierre, sin consultas diarias adicionales. Una reprogramación dispara recuperación de ratings y recálculo histórico a inicio + 5h, sin repetir premios económicos. Ver `docs/CIERRE_AUTOMATICO.md` para reglas operativas, disponibilidad del backend y casos sin partidos jugados.
+El cierre aplica a todos los torneos de la liga, cinco horas después del último inicio previsto de los partidos regulares, con reintento cuatro horas después si alguno sigue en curso: ratings, pujas, puntos/rankings, mercado siguiente y premios, en ese orden. Los pendientes se revisan en cada cierre, sin consultas diarias adicionales. Una reprogramación dispara recuperación de ratings y recálculo histórico a inicio + 5h, sin repetir premios económicos. Si con los puntos recuperados a un participante le corresponde un premio mayor que el cobrado, recibe la diferencia como bono; a nadie se le descuenta. Ver `docs/CIERRE_AUTOMATICO.md` para reglas operativas, disponibilidad del backend y casos sin partidos jugados.
 
 Los controles de economía, propiedad y puestos se describen en `docs/ECONOMIA_Y_PLANTELES.md`, junto con las garantías de migración y conservación del historial.
 
 ## Sorteo equilibrado, cotización y retiro
 
-El sorteo inicial conjunto busca promedios de calidad similares con las notas deportivas locales. Los puestos de cancha solo completan los once y no son posiciones de clasificación. No se garantiza igualdad exacta ni de rendimiento futuro. Ver `docs/SORTEO_Y_SALA_DE_ESPERA.md`. La cotización deportiva es compartida por liga; la cláusula aumentada pertenece al torneo. Ver la especificación técnica en `docs/PRECIOS_EXPERIENCIA_Y_PRIVACIDAD.md`.
+El sorteo inicial conjunto busca promedios de calidad similares usando la cotización de cada jugador en la liga. Retraducir precios desde el panel solo completa a los jugadores sin cotización; nunca pisa una cotización existente ni su evolución. Las fechas terminadas antes de que arrancara el primer torneo de la liga se marcan cerradas sin consultar la API, sin puntos, mercado ni premios. Los puestos de cancha solo completan los once y no son posiciones de clasificación. No se garantiza igualdad exacta ni de rendimiento futuro. Ver `docs/SORTEO_Y_SALA_DE_ESPERA.md`. La cotización deportiva es compartida por liga; la cláusula aumentada pertenece al torneo. Ver la especificación técnica en `docs/PRECIOS_EXPERIENCIA_Y_PRIVACIDAD.md`.
 
-Retirarse libera jugadores y reservas y conserva el historial. No habilita otro sorteo en el mismo torneo. Los retirados no reciben premios futuros ni cuentan para poblar nuevos mercados. Sus aportes previos se conservan; si se permiten cambios por partido, dejan de aportar en partidos iniciados después del retiro.
+Retirarse libera jugadores y reservas y conserva el historial. El retirado puede seguir consultando el torneo en modo lectura y quitarlo de su propia lista; eso es solo visual y no modifica el torneo ni a sus participantes. No habilita otro sorteo en el mismo torneo. Los retirados no reciben premios futuros ni cuentan para poblar nuevos mercados. Sus aportes previos se conservan; si se permiten cambios por partido, dejan de aportar en partidos iniciados después del retiro.

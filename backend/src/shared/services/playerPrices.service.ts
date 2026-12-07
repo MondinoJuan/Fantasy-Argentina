@@ -2,13 +2,13 @@ import { EntityManager, LockMode } from '@mikro-orm/core';
 import { League } from '../../Entities/League/league.entity.js';
 import { PlayerPerformance } from '../../Entities/PlayerPerformance/playerPerformance.entity.js';
 import { RealPlayerLeagueValue } from '../../Entities/RealPlayerLeagueValue/realPlayerLeagueValue.entity.js';
-import { priceHistory } from '../domain/player-prices.js';
+import { leaguePriceLimits, priceHistory } from '../domain/player-prices.js';
 
 /** Local database only. League lock serializes manual refreshes, closures and recoveries. */
 export async function evolveLeaguePrices(em: EntityManager, leagueId: number) {
   return em.transactional(async tx => {
     const league = await tx.findOneOrFail(League, { id: leagueId }, { lockMode: LockMode.PESSIMISTIC_WRITE });
-    const min = Number(league.limiteMin ?? 1_000_000), max = Number(league.limiteMax ?? 7_000_000);
+    const { min, max } = leaguePriceLimits(league);
     const rows = await tx.find(RealPlayerLeagueValue, { league });
     const ratings = await tx.find(PlayerPerformance, { league, match: { status: 'finalizado' } }, { populate: ['match'] });
     const byPlayer = new Map<number, typeof ratings>();

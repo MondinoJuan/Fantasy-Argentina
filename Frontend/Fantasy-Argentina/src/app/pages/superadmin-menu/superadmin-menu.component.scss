@@ -7,7 +7,7 @@
 .superadmin-page {
   max-width: 1120px;
   margin: 0 auto;
-  background: linear-gradient(170deg, rgba(13, 37, 55, 0.95), rgba(11, 33, 50, 0.94));
+  background: linear-gradient(170deg, var(--card), var(--card-2));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
@@ -22,19 +22,19 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 button {
   border: 0;
   border-radius: 10px;
-  background: linear-gradient(120deg, var(--accent-2), var(--accent));
-  color: #002027;
+  background: linear-gradient(120deg, var(--fill-1), var(--fill-2));
+  color: var(--on-accent);
   font-weight: 800;
   padding: 0.7rem 0.95rem;
   cursor: pointer;
 }
 button:disabled { opacity: 0.55; }
-.secondary { background: #123247; color: var(--text-1); }
+.secondary { background: var(--surface-3); color: var(--text-1); }
 
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 11, 20, 0.72);
+  background: var(--overlay);
   display: grid;
   place-items: center;
   padding: 1rem;
@@ -43,7 +43,7 @@ button:disabled { opacity: 0.55; }
 
 .modal-card {
   width: min(560px, 95vw);
-  background: linear-gradient(170deg, rgba(13, 37, 55, 0.98), rgba(11, 33, 50, 0.97));
+  background: linear-gradient(170deg, var(--card), var(--card-2));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
@@ -54,8 +54,8 @@ form { display: grid; gap: 0.6rem; }
 label { display: grid; gap: 0.25rem; font-weight: 600; }
 input,
 select {
-  border: 1px solid rgba(80, 137, 167, 0.4);
-  background: rgba(6, 22, 36, 0.88);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
   border-radius: 10px;
   color: var(--text-1);
   padding: 0.6rem 0.72rem;
@@ -69,7 +69,7 @@ select {
   margin-top: 1rem;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: rgba(7, 24, 38, 0.9);
+  background: var(--input-bg);
   padding: 0.9rem;
 }
 pre { margin: 0; white-space: pre-wrap; color: var(--text-1); }
@@ -82,8 +82,8 @@ pre { margin: 0; white-space: pre-wrap; color: var(--text-1); }
   height: 1.7rem;
   min-width: 3rem;
   border-radius: 999px;
-  border: 1px solid rgba(90, 132, 162, 0.75);
-  background: linear-gradient(180deg, rgba(28, 53, 73, 0.95), rgba(16, 36, 53, 0.95));
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, var(--surface-3), var(--surface-2));
   position: relative;
   cursor: pointer;
 }
@@ -96,14 +96,14 @@ pre { margin: 0; white-space: pre-wrap; color: var(--text-1); }
   width: 1.28rem;
   height: 1.28rem;
   border-radius: 50%;
-  background: linear-gradient(180deg, #f7fbff, #c8d8e6);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, var(--knob-1), var(--knob-2));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--shadow-ink) 45%, transparent);
   transition: transform .2s ease;
 }
 
 .ui-switch:checked {
-  background: linear-gradient(125deg, var(--accent-2), var(--accent));
-  border-color: rgba(23, 207, 209, 0.95);
+  background: linear-gradient(125deg, var(--fill-1), var(--fill-2));
+  border-color: color-mix(in srgb, var(--accent) 95%, transparent);
 }
 
 .ui-switch:checked::after { transform: translateX(1.28rem); }

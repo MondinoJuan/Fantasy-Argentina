@@ -10,8 +10,11 @@ import { PlayerOwnership } from '../../Entities/PlayerOwnership/playerOwnership.
 import { OwnershipMovement } from '../../Entities/OwnershipMovement/ownershipMovement.entity.js';
 import { Bid } from '../../Entities/Bid/bid.entity.js';
 import { Negotiation } from '../../Entities/Negotiation/negotiation.entity.js';
+import { PlayerClause } from '../../Entities/PlayerClause/playerClause.entity.js';
+import { PendingTransfer } from '../../Entities/PendingTransfer/pendingTransfer.entity.js';
 import { GameRuleError, balances, entityId, moneyChange, normalizeSquad, ownedIds } from '../domain/game-rules.js';
 import type { TransactionType } from '../domain-enums.js';
+import { assertRequestActive } from '../http/request-state.js';
 
 /** Same lock order everywhere: league, participants by id, then offers/player records. */
 export async function lockTournament(em: EntityManager, tournamentId: number) {
@@ -34,6 +37,8 @@ export async function gameTransaction<T>(em: EntityManager, tournamentId: number
     for (const participant of await tx.find(Participant, { tournament })) balances(participant);
     await verifyReservations(tx, tournament);
     await tx.flush();
+    // Still inside the transaction: throwing here rolls everything back.
+    assertRequestActive();
     return result;
   });
 }
@@ -93,6 +98,14 @@ export async function reconcileOwnership(em: EntityManager, tournament: Tourname
   if (validPlayers.length !== owners.size) throw new GameRuleError(`El torneo ${tournament.id} contiene jugadores inexistentes`);
   const rows = await em.find(PlayerOwnership, { tournament }, { flushMode: FlushMode.COMMIT });
   const byPlayer = new Map(rows.map(row => [entityId(row.realPlayer), row]));
+  const clauses = await em.find(PlayerClause, { tournament }, { populate: ['dependantPlayer'], flushMode: FlushMode.COMMIT });
+  for (const clause of clauses) {
+    const owner = owners.get(entityId(clause.dependantPlayer.realPlayer));
+    if (owner && entityId(clause.ownerParticipant) !== owner.id) {
+      clause.ownerParticipant = owner;
+      clause.updateDate = new Date();
+    }
+  }
   for (const playerId of new Set([...owners.keys(), ...byPlayer.keys()])) {
     const owner = owners.get(playerId) ?? null;
     let row = byPlayer.get(playerId);
@@ -116,6 +129,9 @@ export async function expectedReservations(em: EntityManager, tournament: Tourna
   }
   for (const offer of await em.find(Negotiation, { tournament, status: { $in: ['active', 'countered'] } })) {
     const id = entityId(offer.buyerParticipant); totals.set(id, (totals.get(id) ?? 0) + Number(offer.reservedAmount ?? 0));
+  }
+  for (const transfer of await em.find(PendingTransfer, { tournament })) {
+    const id = entityId(transfer.buyer); totals.set(id, (totals.get(id) ?? 0) + transfer.amount);
   }
   return totals;
 }
@@ -143,13 +159,31 @@ export async function cancelPlayerOffers(em: EntityManager, tournamentId: number
   for (const offer of offers) if (offer.id !== exceptNegotiation) await cancelNegotiation(em, offer);
 }
 
+/** Startup check. A damaged tournament is reported and skipped; it must never stop the whole backend. */
 export async function initializeGameIntegrity(em: EntityManager) {
   const tournaments = await em.find(Tournament, {}, { orderBy: { id: 'asc' } });
-  for (const tournament of tournaments) await gameTransaction(em, tournament.id!, 'observed_initial_ownership', async tx => {
+  const failed: number[] = [];
+  for (const tournament of tournaments) {
+    try { await bootstrapTournamentIntegrity(em.fork(), tournament.id!); }
+    catch (error: any) {
+      failed.push(tournament.id!);
+      console.error(`[game-integrity][tournament=${tournament.id}] ${error?.message ?? error}`);
+    }
+  }
+  if (failed.length) console.error(`[game-integrity] ${failed.length} torneo(s) con datos inconsistentes: ${failed.join(', ')}. Sus operaciones fallarán hasta corregirlos.`);
+  return { checked: tournaments.length, failed };
+}
+
+async function bootstrapTournamentIntegrity(em: EntityManager, tournamentId: number) {
+  await gameTransaction(em, tournamentId, 'observed_initial_ownership', async (tx, tournament) => {
     const totals = await expectedReservations(tx, tournament);
     for (const participant of await tx.find(Participant, { tournament })) {
       await recordInitialBudget(tx, participant, true);
       const expected = totals.get(participant.id!) ?? 0;
+      if (expected !== participant.reservedMoney) {
+        // Visible in logs and in the ledger (integrity_bootstrap); never silent.
+        console.warn(`[game-integrity][tournament=${tournamentId}][participant=${participant.id}] reserva ${participant.reservedMoney} ajustada a ${expected}`);
+      }
       await changeMoney(tx, participant, 0, expected - participant.reservedMoney, expected > participant.reservedMoney ? 'reserve' : 'release', undefined, 'integrity_bootstrap', String(participant.id));
     }
     // Legacy offers had no reservation. Preserve affordable offers, cancel the rest with their record intact.

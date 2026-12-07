@@ -33,6 +33,19 @@
       <section>
         <h2>Nuevo torneo</h2>
         <form [formGroup]="createTournamentForm" (ngSubmit)="createTournament()">
+          <label class="switch-label">
+            <input type="checkbox" role="switch" formControlName="draftMode" />
+            Modalidad draft
+          </label>
+          <small class="mode-hint">{{ createTournamentForm.controls.draftMode.value
+            ? 'Draft: cada participante elige sus 11 jugadores por turnos al arrancar. No se admiten participantes después.'
+            : 'Normal: al arrancar se sortean 11 jugadores equilibrados para cada uno. Se puede seguir sumando gente.' }}</small>
+          <label>Transferencias
+            <select formControlName="transferMode">
+              <option value="immediate">Inmediatas</option>
+              <option value="deferred">Diferidas al cierre de la fecha</option>
+            </select>
+          </label>
           <label>
             Nombre del torneo
             <input formControlName="name" placeholder="Ej: Amigos del Finde" />
@@ -115,13 +128,13 @@
           <button
             type="button"
             class="danger-trash-btn"
-            aria-label="Retirarme del torneo"
+            [attr.aria-label]="isRetiredFrom(tournament) ? 'Quitar de mi lista' : 'Retirarme del torneo'"
             (click)="openLeaveTournamentModal(tournament, $event)"
           >
             🗑️
           </button>
           <h3>{{ tournament.name }}</h3>
-          <p><strong>Estado:</strong> {{ tournament.initialDrawState === 'waiting' ? 'Sala de espera' : tournament.status }}</p>
+          <p><strong>Estado:</strong> {{ isRetiredFrom(tournament) ? 'Te retiraste (solo lectura)' : tournament.initialDrawState === 'waiting' ? 'Sala de espera' : tournament.status }}</p>
           <p><strong>Creado:</strong> {{ tournament.creationDate | date: 'dd/MM/yyyy' }}</p>
           <p><strong>Deporte:</strong> {{ tournament.sport }}</p>
           <p><strong>Plantel:</strong> {{ tournament.squadSize }} jugadores</p>
@@ -143,12 +156,17 @@
   <div class="modal-backdrop">
     <div class="modal-card" appAccessibleDialog aria-label="Retirarse del torneo" (dialogEscape)="!isLeaving && closeLeaveTournamentModal()">
       <h3>¿Está seguro de la acción?</h3>
-      <p>Vas a retirarte del torneo <strong>{{ selectedTournamentToLeave.name }}</strong>.</p>
-      <p>Se liberan tus jugadores y reservas. Tu historial permanece y no podrás volver a sortear un plantel en este torneo.</p>
+      @if (isRetiredFrom(selectedTournamentToLeave)) {
+        <p>Vas a quitar <strong>{{ selectedTournamentToLeave.name }}</strong> de tu lista.</p>
+        <p>Solo deja de verse para vos. El torneo, sus participantes y tu historial no cambian.</p>
+      } @else {
+        <p>Vas a retirarte del torneo <strong>{{ selectedTournamentToLeave.name }}</strong>.</p>
+        <p>Se liberan tus jugadores y reservas. Tu historial permanece y no podrás volver a sortear un plantel en este torneo.</p>
+      }
         <div class="modal-actions">
         <button type="button" class="secondary" (click)="closeLeaveTournamentModal()">Cancelar</button>
         <button type="button" class="danger" [disabled]="isLeaving" (click)="confirmLeaveTournament()">
-          {{ isLeaving ? 'Saliendo...' : 'Retirarme' }}
+          {{ isLeaving ? 'Procesando...' : isRetiredFrom(selectedTournamentToLeave) ? 'Quitar de mi lista' : 'Retirarme' }}
         </button>
       </div>
     </div>

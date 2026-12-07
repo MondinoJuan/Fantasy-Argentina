@@ -11,7 +11,7 @@
 .state-card,
 .tournament-card,
 .modal-card {
-  background: linear-gradient(170deg, rgba(13, 37, 55, 0.95), rgba(11, 33, 50, 0.94));
+  background: linear-gradient(170deg, var(--card), var(--card-2));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
@@ -27,7 +27,7 @@ p { color: var(--text-2); }
 .menu-wrapper { position: relative; }
 .menu-btn {
   border: 1px solid var(--border);
-  background: rgba(9, 29, 44, 0.8);
+  background: var(--surface-2);
   color: var(--text-1);
   border-radius: 10px;
   padding: 0.45rem 0.78rem;
@@ -40,7 +40,7 @@ p { color: var(--text-2); }
   min-width: 13rem;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: #0b2436;
+  background: var(--surface-2);
   padding: 0.4rem;
   display: grid;
   gap: 0.35rem;
@@ -48,7 +48,7 @@ p { color: var(--text-2); }
 .menu-dropdown button {
   border: 1px solid transparent;
   border-radius: 8px;
-  background: #102c42;
+  background: var(--surface-3);
   color: var(--text-1);
   padding: 0.55rem 0.7rem;
   text-align: left;
@@ -62,8 +62,8 @@ p { color: var(--text-2); }
 form { display: grid; gap: 0.7rem; }
 label { display: grid; gap: 0.28rem; font-weight: 600; }
 input, select {
-  border: 1px solid rgba(80, 137, 167, 0.4);
-  background: rgba(6, 22, 36, 0.88);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
   border-radius: 10px;
   color: var(--text-1);
   padding: 0.65rem 0.75rem;
@@ -71,7 +71,7 @@ input, select {
 input:focus, select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(23, 207, 209, 0.2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .grid-2 { display: grid; gap: 0.65rem; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
@@ -80,8 +80,8 @@ input:focus, select:focus {
 button {
   border: 0;
   border-radius: 10px;
-  background: linear-gradient(120deg, var(--accent-2), var(--accent));
-  color: #002027;
+  background: linear-gradient(120deg, var(--fill-1), var(--fill-2));
+  color: var(--on-accent);
   font-weight: 800;
   padding: 0.68rem 1rem;
   cursor: pointer;
@@ -92,8 +92,8 @@ button {
 .tournament-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .add-card {
   min-height: 12.8rem;
-  border: 1px dashed rgba(23, 207, 209, 0.45);
-  background: rgba(10, 36, 53, 0.55);
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--surface-2);
   border-radius: var(--radius);
   display: grid;
   place-items: center;
@@ -105,17 +105,17 @@ button {
   position: absolute;
   top: 0.55rem;
   right: 0.55rem;
-  background: #3a1623;
-  color: #ff9cb0;
-  border: 1px solid rgba(255, 106, 132, 0.35);
+  background: color-mix(in srgb, var(--danger) 16%, var(--card));
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
   padding: 0.4rem 0.52rem;
 }
 
-.modal-backdrop { position: fixed; inset: 0; background: rgba(2, 11, 20, 0.7); display: grid; place-items: center; padding: 1rem; z-index: 10; }
+.modal-backdrop { position: fixed; inset: 0; background: var(--overlay); display: grid; place-items: center; padding: 1rem; z-index: 10; }
 .modal-card { width: min(500px, 95vw); padding: 1rem; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
-.secondary { background: #123247; color: var(--text-1); }
-.danger { background: linear-gradient(120deg, #8e1f3e, #ff6a84); color: #fff; }
+.secondary { background: var(--surface-3); color: var(--text-1); }
+.danger { background: linear-gradient(120deg, var(--danger-2), var(--danger)); color: var(--on-danger); }
 
 @media (max-width: 900px) {
   .split-card,
@@ -133,11 +133,11 @@ button {
 .tournament-permissions {
   margin-top: 0.15rem;
   padding: 0.85rem;
-  border: 1px solid rgba(23, 207, 209, 0.25);
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
   border-radius: 14px;
   background:
-    radial-gradient(circle at 0% 0%, rgba(23, 207, 209, 0.14), transparent 55%),
-    linear-gradient(150deg, rgba(14, 41, 59, 0.78), rgba(8, 29, 45, 0.9));
+    radial-gradient(circle at 0% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 55%),
+    linear-gradient(150deg, var(--surface-2), var(--surface-2));
   display: grid;
   gap: 0.65rem;
 }
@@ -148,18 +148,18 @@ button {
   justify-content: space-between;
   gap: 0.9rem;
   font-weight: 700;
-  color: #e8f6ff;
+  color: var(--text-1);
   line-height: 1.25;
   padding: 0.55rem 0.65rem;
   border-radius: 10px;
-  border: 1px solid rgba(108, 177, 214, 0.22);
-  background: rgba(7, 26, 40, 0.55);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
   transition: border-color .2s ease, transform .2s ease, background .2s ease;
 }
 
 .switch-label:hover {
-  border-color: rgba(23, 207, 209, 0.5);
-  background: rgba(11, 36, 54, 0.72);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: var(--surface-2);
   transform: translateY(-1px);
 }
 
@@ -170,8 +170,8 @@ button {
   height: 1.65rem;
   min-width: 2.9rem;
   border-radius: 999px;
-  border: 1px solid rgba(90, 132, 162, 0.75);
-  background: linear-gradient(180deg, rgba(28, 53, 73, 0.95), rgba(16, 36, 53, 0.95));
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, var(--surface-3), var(--surface-2));
   position: relative;
   cursor: pointer;
   transition: background .2s ease, border-color .2s ease, box-shadow .2s ease;
@@ -185,15 +185,15 @@ button {
   width: 1.25rem;
   height: 1.25rem;
   border-radius: 50%;
-  background: linear-gradient(180deg, #f7fbff, #c8d8e6);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, var(--knob-1), var(--knob-2));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--shadow-ink) 45%, transparent);
   transition: transform .2s ease;
 }
 
 .switch-label input[type='checkbox']:checked {
-  background: linear-gradient(125deg, var(--accent-2), var(--accent));
-  border-color: rgba(23, 207, 209, 0.95);
-  box-shadow: 0 0 0 3px rgba(23, 207, 209, 0.18);
+  background: linear-gradient(125deg, var(--fill-1), var(--fill-2));
+  border-color: color-mix(in srgb, var(--accent) 95%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .switch-label input[type='checkbox']:checked::after {
@@ -202,5 +202,7 @@ button {
 
 .switch-label input[type='checkbox']:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px rgba(23, 207, 209, 0.28);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
 }
+
+.mode-hint { margin-top: -0.35rem; color: var(--text-2); font-size: 0.82rem; line-height: 1.35; }

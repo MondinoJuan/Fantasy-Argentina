@@ -15,6 +15,7 @@ export async function saveSquad(em: EntityManager, input: any, actor: { id: numb
     if (actor.type !== 'SUPERADMIN' && entityId(participant.user) !== actor.id) throw new GameRuleError('No es tu plantel', 403);
     const squad = id ? await tx.findOneOrFail(ParticipantSquad, { id }) : null;
     if (input.participant !== undefined && entityId(input.participant) !== participantId) throw new GameRuleError('No se puede cambiar el dueño de un plantel', 400);
+    if (tournament.initialDrawState === 'drafting') throw new GameRuleError('El plantel se arma con el draft; la formación se puede cambiar cuando termine.');
     await assertSquadAndClausesUnlockedByLeague(tx, entityId(tournament.league), undefined, { allowSquadChangesDuringMatchday: tournament.allowSquadChangesDuringMatchday });
     if (remove && squad) {
       for (const playerId of ownedIds(squad)) await cancelPlayerOffers(tx, tournament.id!, playerId);

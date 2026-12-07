@@ -1,3 +1,5 @@
+import { LockMode } from '@mikro-orm/core';
+import { closureTime, sportsMatchStatus } from '../../../automation/closure-policy.js';
 import { orm } from '../../../shared/db/orm.js';
 import { requestSportsApiPro } from '../../../integrations/sportsapipro/sportsapipro.client.js';
 import { League } from '../league.entity.js';
@@ -5,267 +7,135 @@ import { UltSeason } from '../../UltSeason/ultSeason.entity.js';
 import { Matchday } from '../../Matchday/matchday.entity.js';
 import { GameMatch } from '../../GameMatch/gameMatch.entity.js';
 
-const em = orm.em;
-
-type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord {
-  return typeof value === 'object' && value !== null ? (value as UnknownRecord) : {};
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
 }
 
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function asString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+function kickoff(raw: unknown): Date | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  if (typeof raw === 'string' && !raw.trim()) return null;
+  const date = /^\d+$/.test(String(raw).trim()) ? new Date(Number(raw) * 1000) : new Date(raw);
+  return Number.isFinite(date.getTime()) ? date : null;
 }
 
-function toInt(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number.parseInt(value.trim(), 10);
-    return Number.isFinite(parsed) ? parsed : null;
+function score(raw: unknown): number | null {
+  const object = asRecord(raw);
+  const value = object.current ?? object.display ?? object.normaltime ?? raw;
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function name(raw: unknown): string | null {
+  const value = asRecord(raw).name;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+async function fetchKnockoutMatch(externalApiId: string) {
+  const detail = asRecord(await requestSportsApiPro(`/api/match/${externalApiId}`));
+  const direct = asRecord(detail.match);
+  const match = Object.keys(direct).length ? direct : asRecord(asRecord(detail.data).event);
+  const startDateTime = kickoff(match.startTime ?? match.startTimestamp ?? detail.startTime ?? detail.timestamp);
+  if (detail.success === false || !Object.keys(match).length || !startDateTime) {
+    throw new Error(`SportsApiPro no devolvió el detalle del partido ${externalApiId}`);
   }
-  return null;
-}
-
-function toNullableScore(value: unknown): number | null {
-  if (typeof value === 'string') {
-    const normalized = value.trim();
-    if (!normalized) return null;
-    const direct = Number.parseInt(normalized, 10);
-    if (Number.isFinite(direct)) return direct;
-    const fromPattern = normalized.match(/-?\d+/);
-    if (fromPattern) {
-      const parsed = Number.parseInt(fromPattern[0], 10);
-      return Number.isFinite(parsed) ? parsed : null;
-    }
-    return null;
-  }
-
-  const parsed = toInt(value);
-  return parsed === null ? null : parsed;
-}
-
-function toDateFromUnixSeconds(value: unknown): Date | null {
-  const seconds = toInt(value);
-  if (seconds === null) return null;
-  return new Date(seconds * 1000);
-}
-
-function toDateFromUnknown(value: unknown): Date | null {
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
-  }
-
-  return toDateFromUnixSeconds(value);
-}
-
-function normalizeKeyName(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-async function fetchStartDateFromEvent(eventId: string): Promise<Date | null> {
-  try {
-    const payload = asRecord(await requestSportsApiPro(`/api/match/${eventId}`));
-    const data = asRecord(payload.data);
-    const event = asRecord(data.event);
-    const matchNode = asRecord(payload.match);
-    return (
-      toDateFromUnknown(matchNode.startTime)
-      ?? toDateFromUnknown(event.startTime)
-      ?? toDateFromUnknown(event.startTimestamp)
-      ?? toDateFromUnknown(payload.startTime)
-      ?? toDateFromUnknown(payload.timestamp)
-    );
-  } catch {
-    return null;
-  }
+  const status = asRecord(match.status);
+  return {
+    externalApiId, startDateTime,
+    homeTeam: name(match.homeTeam ?? match.home),
+    awayTeam: name(match.awayTeam ?? match.away),
+    homeScore: score(match.homeScore),
+    awayScore: score(match.awayScore),
+    status: sportsMatchStatus(status.type ?? status.description ?? status.code ?? match.status),
+  };
 }
 
 export async function persistLeagueKnockoutStageByIdEnApi(leagueIdEnApi: number) {
+  const em = orm.em.fork();
   const league = await em.findOne(League, { idEnApi: leagueIdEnApi });
-  if (!league) {
-    throw new Error('league must exist locally. Use superadmin sync first.');
-  }
-
+  if (!league) throw new Error('league must exist locally. Use superadmin sync first.');
   if (!league.knockoutStage) {
-    return {
-      skipped: true,
-      message: 'La league seleccionada no tiene fase eliminatoria (kncokoutStage=false).',
-      league,
-    };
+    return { skipped: true, message: 'La liga seleccionada no tiene fase eliminatoria.', league };
   }
-
   const ultSeason = await em.findOne(UltSeason, { league: league.id });
-  if (!ultSeason) {
-    throw new Error('ultSeason must exist locally. Use superadmin ultSeason sync first.');
-  }
+  if (!ultSeason) throw new Error('ultSeason must exist locally. Use superadmin ultSeason sync first.');
 
   const payload = asRecord(await requestSportsApiPro(`/api/tournament/${league.idEnApi}/season/${ultSeason.idEnApi}/knockout`));
-  const data = asRecord(payload.data);
-  const cupTrees = asArray(data.cupTrees).map((item) => asRecord(item));
-
-  const seasonKey = `${ultSeason.idEnApi}-knockout`;
-  let createdMatchdays = 0;
-  let updatedMatchdays = 0;
-  let createdMatches = 0;
-  let updatedMatches = 0;
-
-  for (const cupTree of cupTrees) {
-    const rounds = asArray(cupTree.rounds).map((item) => asRecord(item));
-
-    for (const round of rounds) {
-      const roundOrder = toInt(round.order) ?? 0;
-      if (roundOrder <= 0) {
-        continue;
-      }
-
-      const blocks = asArray(round.blocks).map((item) => asRecord(item));
-      const blockStartDates = blocks
-        .map((block) => toDateFromUnknown(block.seriesStartDateTimestamp))
-        .filter((date): date is Date => date !== null);
-
-      const startDate = blockStartDates.length > 0
-        ? new Date(Math.min(...blockStartDates.map((date) => date.getTime())))
-        : new Date();
-      const endDate = new Date(startDate);
-      endDate.setUTCHours(23, 59, 59, 999);
-
-      let matchday = await em.findOne(Matchday, {
-        league,
-        season: seasonKey,
-        matchdayNumber: roundOrder,
-      });
-
-      if (!matchday) {
-        matchday = em.create(Matchday, {
-          league,
-          season: seasonKey,
-          matchdayNumber: roundOrder,
-          startDate,
-          endDate,
-          autoUpdateAt: new Date(endDate.getTime() + (4 * 60 * 60 * 1000)),
-          nextPostponedCheckAt: null,
-          status: 'scheduled',
-        } as any);
-        createdMatchdays += 1;
-      } else {
-        matchday.startDate = startDate;
-        matchday.endDate = endDate;
-        matchday.autoUpdateAt = new Date(endDate.getTime() + (4 * 60 * 60 * 1000));
-        updatedMatchdays += 1;
-      }
-
-      for (const block of blocks) {
-        const participants = asArray(block.participants).map((item) => asRecord(item));
-        const homeParticipant = asRecord(participants[0]);
-        const awayParticipant = asRecord(participants[1]);
-        const homeTeam = asRecord(homeParticipant.team);
-        const awayTeam = asRecord(awayParticipant.team);
-
-        const events = asArray(block.events)
-          .map((event) => String(event ?? '').trim())
-          .filter((eventId) => eventId.length > 0);
-
-        const eventIds = events.length > 0 ? events : [String(block.id ?? '').trim()].filter((id) => id.length > 0);
-
-        if (eventIds.length === 0) {
-          continue;
-        }
-
-        const homeScore = toNullableScore(block.homeTeamScore);
-        const awayScore = toNullableScore(block.awayTeamScore);
-        const finished = Boolean(block.finished) || (homeScore !== null && awayScore !== null);
-        const startDateTimeFromBlock = toDateFromUnknown(block.seriesStartDateTimestamp);
-        const homeTeamName = asString(homeTeam.name) || 'TBD';
-        const awayTeamName = asString(awayTeam.name) || 'TBD';
-        const dedupeSignature = new Set<string>();
-
-        for (const externalApiId of eventIds) {
-          const startDateTime = startDateTimeFromBlock
-            ?? await fetchStartDateFromEvent(externalApiId)
-            ?? startDate;
-          const signature = [
-            normalizeKeyName(homeTeamName),
-            normalizeKeyName(awayTeamName),
-            startDateTime.toISOString(),
-            String(homeScore ?? 'null'),
-            String(awayScore ?? 'null'),
-          ].join('|');
-
-          if (dedupeSignature.has(signature)) {
-            continue;
+  if (payload.success === false) throw new Error('SportsApiPro no devolvió el cuadro de eliminatorias');
+  const cupTrees = asArray(asRecord(payload.data).cupTrees);
+  const eventsByRound = new Map<number, Set<string>>();
+  for (const tree of cupTrees) {
+    for (const item of asArray(asRecord(tree).rounds)) {
+      const round = asRecord(item);
+      const order = Number(round.order);
+      if (!Number.isSafeInteger(order) || order <= 0) continue;
+      const ids = eventsByRound.get(order) ?? new Set<string>();
+      for (const item of asArray(round.blocks)) {
+        const block = asRecord(item);
+        for (const event of asArray(block.events)) {
+          const id = asRecord(event).id ?? event;
+          if ((typeof id === 'number' || typeof id === 'string') && Number.isSafeInteger(Number(id)) && Number(id) > 0) {
+            ids.add(String(Number(id)));
           }
-          dedupeSignature.add(signature);
-
-          const existing = await em.findOne(GameMatch, { externalApiId });
-          if (existing) {
-            existing.matchday = matchday;
-            existing.league = league;
-            existing.homeTeam = homeTeamName || existing.homeTeam;
-            existing.awayTeam = awayTeamName || existing.awayTeam;
-            existing.startDateTime = startDateTime;
-            existing.homeScore = homeScore;
-            existing.awayScore = awayScore;
-            existing.status = finished ? 'finalizado' : 'scheduled';
-            updatedMatches += 1;
-            continue;
-          }
-
-          const sameMatchAlreadyPersisted = await em.findOne(GameMatch, {
-            matchday,
-            league,
-            homeTeam: homeTeamName,
-            awayTeam: awayTeamName,
-            startDateTime,
-          });
-          if (sameMatchAlreadyPersisted) {
-            sameMatchAlreadyPersisted.externalApiId = externalApiId;
-            sameMatchAlreadyPersisted.homeScore = homeScore;
-            sameMatchAlreadyPersisted.awayScore = awayScore;
-            sameMatchAlreadyPersisted.status = finished ? 'finalizado' : 'scheduled';
-            updatedMatches += 1;
-            continue;
-          }
-
-          em.create(GameMatch, {
-            matchday,
-            league,
-            externalApiId,
-            homeTeam: homeTeamName,
-            awayTeam: awayTeamName,
-            startDateTime,
-            status: finished ? 'finalizado' : 'scheduled',
-            homeScore,
-            awayScore,
-          } as any);
-          createdMatches += 1;
         }
       }
+      eventsByRound.set(order, ids);
     }
   }
 
-  await em.flush();
+  const seasonKey = `${ultSeason.idEnApi}-knockout`;
+  const summary = { cupTrees: cupTrees.length, createdMatchdays: 0, updatedMatchdays: 0, createdMatches: 0, updatedMatches: 0, seasonKey };
+  const imported = new Set<string>();
+  for (const [matchdayNumber, eventIds] of eventsByRound) {
+    const games: Awaited<ReturnType<typeof fetchKnockoutMatch>>[] = [];
+    for (const eventId of eventIds) {
+      if (imported.has(eventId)) continue;
+      games.push(await fetchKnockoutMatch(eventId));
+      imported.add(eventId);
+    }
+    if (!games.length) continue;
 
-  return {
-    skipped: false,
-    league,
-    ultSeason,
-    summary: {
-      cupTrees: cupTrees.length,
-      createdMatchdays,
-      updatedMatchdays,
-      createdMatches,
-      updatedMatches,
-      seasonKey,
-    },
-  };
+    const starts = games.map(game => game.startDateTime.getTime());
+    const startDate = new Date(Math.min(...starts));
+    const endDate = new Date(Math.max(...starts));
+    const autoUpdateAt = closureTime(games);
+    await em.transactional(async tx => {
+      const lockedLeague = await tx.findOneOrFail(League, league.id!, { lockMode: LockMode.PESSIMISTIC_WRITE });
+      let matchday = await tx.findOne(Matchday, { league: lockedLeague, season: seasonKey, matchdayNumber });
+      if (!matchday) {
+        matchday = tx.create(Matchday, { league: lockedLeague, season: seasonKey, matchdayNumber, startDate, endDate,
+          autoUpdateAt, status: 'scheduled', createdAt: new Date(), updatedAt: new Date() });
+        summary.createdMatchdays++;
+      } else if (!matchday.closureCompletedAt) {
+        matchday.startDate = startDate;
+        matchday.endDate = endDate;
+        if (!matchday.autoUpdateAt) matchday.autoUpdateAt = autoUpdateAt;
+        summary.updatedMatchdays++;
+      }
+
+      for (const game of games) {
+        const existing = await tx.findOne(GameMatch, { externalApiId: game.externalApiId }, { populate: ['matchday'] });
+        if (existing) {
+          // Closed fixtures may already have points and immutable lineups referring to their original date.
+          if (existing.matchday.closureCompletedAt || matchday.closureCompletedAt) continue;
+          tx.assign(existing, { ...game, matchday, league: lockedLeague,
+            homeTeam: game.homeTeam ?? existing.homeTeam, awayTeam: game.awayTeam ?? existing.awayTeam });
+          summary.updatedMatches++;
+        } else {
+          const pendingRecovery = game.status === 'postponed' || (Boolean(matchday.closureCompletedAt) && game.status !== 'cancelled');
+          tx.create(GameMatch, { ...game, matchday, league: lockedLeague,
+            homeTeam: game.homeTeam ?? 'TBD', awayTeam: game.awayTeam ?? 'TBD',
+            pendingRecovery, pendingOriginalStart: pendingRecovery ? game.startDateTime : null,
+            createdAt: new Date(), updatedAt: new Date() });
+          summary.createdMatches++;
+        }
+      }
+    });
+  }
+
+  return { skipped: false, league, ultSeason, summary };
 }

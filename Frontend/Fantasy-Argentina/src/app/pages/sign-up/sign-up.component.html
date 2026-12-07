@@ -28,11 +28,6 @@
         La contraseña debe tener al menos 4 caracteres.
       </small>
 
-      <label>
-        Código superadministrador (opcional)
-        <input type="password" formControlName="superadminCode" placeholder="Código especial" />
-      </label>
-
       <p class="error-message" *ngIf="errorMessage">{{ errorMessage }}</p>
       <p class="success-message" *ngIf="successMessage">{{ successMessage }}</p>
 

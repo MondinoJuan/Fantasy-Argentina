@@ -25,6 +25,7 @@
       <button *ngFor="let action of updateActions" (click)="openAction(action)">{{ actionConfig[action].title }}</button>
     </div>
   </section>
+  <app-edit-entities class="actions-section" />
 
   <div class="modal-backdrop" *ngIf="currentAction">
     <div class="modal-card">
@@ -34,10 +35,15 @@
         <label *ngFor="let field of currentFields">
           {{ fieldLabels[field] }}
           <input
-            *ngIf="field !== 'kncokoutStage' && field !== 'hasGroups' && field !== 'hasTwoLegKnockout' && field !== 'competitionFormat'"
+            *ngIf="field !== 'kncokoutStage' && field !== 'hasGroups' && field !== 'hasTwoLegKnockout' && field !== 'competitionFormat' && (field !== 'matchdayId' || !rankingDatesForCompetition.length)"
             [type]="field === 'descripcion' || field === 'country' ? 'text' : 'number'"
             [formControlName]="field"
+            (input)="field === 'competitionId' && currentAction === 'rankingsByDate' && actionForm.controls.matchdayId.reset()"
           >
+          <select *ngIf="field === 'matchdayId' && rankingDatesForCompetition.length" formControlName="matchdayId">
+            <option [ngValue]="null">Elegí una fecha</option>
+            <option *ngFor="let date of rankingDatesForCompetition" [ngValue]="date.id">Temporada {{ date.season }} · Fecha {{ date.round }} (#{{ date.id }})</option>
+          </select>
           <input
             class="ui-switch"
             *ngIf="field === 'kncokoutStage' || field === 'hasGroups' || field === 'hasTwoLegKnockout'"
@@ -56,7 +62,7 @@
 
         <div class="modal-actions">
           <button type="button" class="secondary" (click)="closeModal()">Cancelar</button>
-          <button type="submit" [disabled]="isLoading">{{ isLoading ? 'Ejecutando...' : 'Ejecutar' }}</button>
+          <button type="submit" [disabled]="isLoading || (currentAction === 'rankingsByDate' && loadingRankingDates)">{{ isLoading ? 'Ejecutando...' : 'Ejecutar' }}</button>
         </div>
       </form>
     </div>

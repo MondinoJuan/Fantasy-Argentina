@@ -2,8 +2,8 @@ import { CommonModule, JsonPipe } from '@angular/common';
 import { Component } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router } from '@angular/router';
-import { forkJoin, interval } from 'rxjs';
-import { finalize, map, switchMap, takeWhile } from 'rxjs/operators';
+import { forkJoin, interval, timer } from 'rxjs';
+import { exhaustMap, finalize, map, switchMap, takeWhile, timeout } from 'rxjs/operators';
 import {
   ApiService,
   BuildCompetitionFixtureJob,
@@ -13,13 +13,14 @@ import {
   TranslatePricesJob,
 } from '../../servicios/api.service';
 import { AuthService } from '../../servicios/auth.service';
+import { EditEntitiesComponent } from './edit-entities.component';
 
 import { ActionField, SuperadminAction, SUPERADMIN_ACTION_CONFIG, SUPERADMIN_FIELD_LABELS } from './superadmin-actions.config';
 
 @Component({
   selector: 'app-superadmin-menu',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, JsonPipe],
+  imports: [CommonModule, ReactiveFormsModule, JsonPipe, EditEntitiesComponent],
   templateUrl: './superadmin-menu.component.html',
   styleUrl: './superadmin-menu.component.scss'
 })
@@ -30,6 +31,8 @@ export class SuperadminMenuComponent {
   errorMessage = '';
   successMessage = '';
   result: any = null;
+  rankingDates: Array<{ id: number; competitionId: number; season: string; round: number }> = [];
+  loadingRankingDates = false;
   readonly actionConfig = SUPERADMIN_ACTION_CONFIG;
   readonly fieldLabels = SUPERADMIN_FIELD_LABELS;
 
@@ -73,6 +76,7 @@ export class SuperadminMenuComponent {
       cupoSuplente: [5, [Validators.required, Validators.min(0)]],
       teamIdEnApi: [0, [Validators.min(1)]],
       matchdayNumber: [1, [Validators.required, Validators.min(1)]],
+      matchdayId: [null as number | null, [Validators.required, Validators.min(1)]],
       gameMatchId: [null],
       season: [''],
       limiteMin: [500000, [Validators.required]],
@@ -85,6 +89,27 @@ export class SuperadminMenuComponent {
     this.errorMessage = '';
     this.successMessage = '';
     this.result = null;
+    if (action === 'rankingsByDate') {
+      this.actionForm.controls.matchdayId.reset();
+      this.loadingRankingDates = true;
+      forkJoin({ dates: this.apiService.searchMatchdays(), leagues: this.apiService.searchLeagues() }).pipe(
+        finalize(() => this.loadingRankingDates = false),
+      ).subscribe({
+        next: ({ dates, leagues }) => {
+          const competitions = new Map(leagues.data.map(league => [league.id, Number(league.idEnApi)]));
+          this.rankingDates = dates.data.flatMap(date => {
+            const leagueId = typeof date.league === 'object' ? (date.league as { id?: number }).id : date.league;
+            const competitionId = competitions.get(leagueId);
+            return date.id && competitionId ? [{ id: date.id, competitionId, season: date.season, round: date.matchdayNumber }] : [];
+          }).sort((a, b) => b.season.localeCompare(a.season, undefined, { numeric: true }) || b.round - a.round);
+        },
+        error: () => { this.errorMessage = 'No se pudo cargar el calendario local. Ingresá el ID de fecha manualmente.'; },
+      });
+    }
+  }
+
+  get rankingDatesForCompetition() {
+    return this.rankingDates.filter(date => date.competitionId === Number(this.actionForm.controls.competitionId.value));
   }
 
   get currentActionTitle(): string {
@@ -113,6 +138,10 @@ export class SuperadminMenuComponent {
     this.result = null;
 
     const form = this.actionForm.getRawValue();
+    if (this.currentAction === 'rankingsByDate' && (!Number.isSafeInteger(form.matchdayId) || Number(form.matchdayId) < 1)) {
+      this.errorMessage = 'Ingresá el ID local de la fecha. Podés verlo en el fixture persistido.';
+      return;
+    }
 
     if (this.currentAction === 'syncPlayedMatchResults') {
       const competitionId = Number(form.competitionId);
@@ -263,7 +292,17 @@ export class SuperadminMenuComponent {
           };
         }),
       ),
-      rankingsByDate: () => this.apiService.searchExternalRankingsWithLocalPerformances(Number(form.competitionId)),
+      rankingsByDate: () => this.apiService.searchExternalRankingsWithLocalPerformances(Number(form.competitionId), Number(form.matchdayId)).pipe(
+        switchMap(({ jobId }) => timer(0, 1500).pipe(
+          exhaustMap(() => this.apiService.rankingsJob(jobId)),
+          takeWhile(response => response.data.status === 'running', true),
+          timeout({ first: 20000 }),
+          map(response => {
+            if (response.data.status === 'failed') throw new Error(response.data.error ?? 'Falló la recuperación de notas.');
+            return response;
+          }),
+        )),
+      ),
       updateTeamSquad: () => this.apiService.syncPlayersByLeagueIdEnApi({ leagueId: Number(form.leagueId) }),
       syncPlayedMatchResults: () => this.apiService.postExternalSyncPlayedResults({ competitionId: Number(form.competitionId) }),
       sumEndOfMatchdayPoints: () => this.apiService.postTournamentSumEndOfMatchdayPoints({
@@ -278,13 +317,15 @@ export class SuperadminMenuComponent {
       }),
     };
 
-    requests[this.currentAction]().pipe(finalize(() => this.isLoading = false)).subscribe({
+    const action = this.currentAction;
+    requests[action]().pipe(finalize(() => this.isLoading = false)).subscribe({
       next: (response: any) => {
+        if (action === 'rankingsByDate' && response.data.status === 'running') return;
         this.successMessage = 'Operación ejecutada correctamente.';
         this.result = response;
       },
       error: (error: any) => {
-        this.errorMessage = error?.error?.message ?? 'No se pudo ejecutar la operación.';
+        this.errorMessage = error?.error?.message ?? error?.message ?? 'No se pudo ejecutar la operación.';
       }
     });
   }

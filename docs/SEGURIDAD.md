@@ -15,7 +15,8 @@ La API usa el token para identificar la cuenta y consulta su rol actual en MySQL
 | Perfil personal | Leer y editar sus datos; sin cambiar `type` | Administración de usuarios y roles |
 | Crear torneo | Crea asociado a su propia cuenta, con la configuración existente | Permitido |
 | Unirse / abandonar | Solo su propia participación, mediante los flujos existentes | Permitido |
-| Modificar / borrar torneos por CRUD | Denegado; no existe un rol separado de organizador en el modelo actual | Permitido |
+| Editar controles de organización y borrar el torneo | Permitido al organizador de ese torneo | Permitido |
+| Consultar el resumen de una fecha cerrada | Participantes activos del torneo | Permitido |
 | Catálogos deportivos locales | Lectura amplia | Lectura y escritura |
 | Sincronización / proveedor externo | Denegado, incluidos endpoints GET | Permitido |
 | Colecciones de torneos y partidas | Solo torneos a los que pertenece | Todos |

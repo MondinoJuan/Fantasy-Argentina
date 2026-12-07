@@ -1,9 +1,10 @@
+import { PLAYING_DRAW_STATES } from '../shared/domain-enums.js';
 import { changeMoney, reconcileOwnership, cancelPlayerOffers, verifyReservations } from '../shared/services/gameEconomy.service.js';
 import { ownedIds, receivePlayer, removePlayer } from '../shared/domain/game-rules.js';
-import { PlayerClause } from '../Entities/PlayerClause/playerClause.entity.js';
 import { EntityManager, LockMode } from '@mikro-orm/core';
 import { League } from '../Entities/League/league.entity.js';
 import { Matchday } from '../Entities/Matchday/matchday.entity.js';
+import { GameMatch } from '../Entities/GameMatch/gameMatch.entity.js';
 import { Tournament } from '../Entities/Tournament/tournament.entity.js';
 import { Participant } from '../Entities/Participant/participant.entity.js';
 import { ParticipantSquad } from '../Entities/ParticipantSquad/participantSquad.entity.js';
@@ -12,9 +13,12 @@ import { Bid } from '../Entities/Bid/bid.entity.js';
 import { DependantPlayer } from '../Entities/DependantPlayer/dependantPlayer.entity.js';
 import { RealPlayer } from '../Entities/RealPlayer/realPlayer.entity.js';
 import { ParticipantMatchdayPoints } from '../Entities/ParticipantMatchdayPoints/participantMatchdayPoints.entity.js';
+import { Transaction } from '../Entities/Transaction/transaction.entity.js';
 import { getTeamIdsByLeague } from '../Entities/RealTeamLeagueParticipation/realTeamLeagueParticipation.service.js';
 import { recalculateMatchdayPoints } from '../Entities/Tournament/services/matchdayPoints.service.js';
-import { compareBids, dateRewards, randomSelection } from './closure-policy.js';
+import { compareBids, dateRewards } from './closure-policy.js';
+import { selectMarketPlayers } from '../shared/services/marketPlayers.service.js';
+import { settlePendingTransfers } from '../shared/services/gameCommands.service.js';
 
 const idOf = (value: any): number => Number(value?.id ?? value);
 const squadIds = (squad: ParticipantSquad) => [...squad.startingRealPlayersIds, ...squad.substitutesRealPlayersIds];
@@ -27,11 +31,11 @@ export async function commitLeagueClosure(em: EntityManager, matchdayId: number)
     await tx.refresh(date, { lockMode: LockMode.PESSIMISTIC_WRITE });
     if (date.closureCompletedAt) return { alreadyCompleted: true, ...date.closureSummary };
 
-    const tournaments = await tx.find(Tournament, { league, initialDrawState: { $ne: 'waiting' } }, { orderBy: { id: 'asc' } });
-    const participants = await tx.find(Participant, { tournament: { league, initialDrawState: { $ne: 'waiting' } }, retiredAt: null }, {
+    const tournaments = await tx.find(Tournament, { league, initialDrawState: { $in: [...PLAYING_DRAW_STATES] } }, { orderBy: { id: 'asc' } });
+    const participants = await tx.find(Participant, { tournament: { league, initialDrawState: { $in: [...PLAYING_DRAW_STATES] } }, retiredAt: null }, {
       populate: ['tournament'], orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE,
     });
-    const squads = await tx.find(ParticipantSquad, { participant: { tournament: { league, initialDrawState: { $ne: 'waiting' } } }, releaseDate: null }, {
+    const squads = await tx.find(ParticipantSquad, { participant: { tournament: { league, initialDrawState: { $in: [...PLAYING_DRAW_STATES] } } }, releaseDate: null }, {
       orderBy: [{ acquisitionDate: 'desc' }, { id: 'desc' }],
     });
     const latestSquad = new Map<number, ParticipantSquad>();
@@ -41,9 +45,16 @@ export async function commitLeagueClosure(em: EntityManager, matchdayId: number)
     const now = new Date();
 
     for (const tournament of tournaments) await reconcileOwnership(tx, tournament, 'baseline');
+    for (const tournament of tournaments) {
+      if (tournament.transferMode === 'deferred' && await settlePendingTransfers(tx, tournament, date)) {
+        await tx.flush();
+        await reconcileOwnership(tx, tournament, `deferred:${date.id}`);
+        await tx.flush();
+      }
+    }
 
     // 2. Settle only open markets for this round (older leftover markets are also drained).
-    const markets = await tx.find(MatchdayMarket, { closedAt: null, tournament: { league, initialDrawState: { $ne: 'waiting' } }, matchday: {
+    const markets = await tx.find(MatchdayMarket, { closedAt: null, tournament: { league, initialDrawState: { $in: [...PLAYING_DRAW_STATES] } }, matchday: {
       league, season: date.season, matchdayNumber: { $lte: date.matchdayNumber },
     } }, { populate: ['tournament', 'sellerParticipant'] });
     const bids = markets.length ? await tx.find(Bid, { matchdayMarket: { $in: markets.map(m => m.id!) }, status: 'active' }, {
@@ -82,8 +93,6 @@ export async function commitLeagueClosure(em: EntityManager, matchdayId: number)
               await changeMoney(tx, owner, amount, 0, 'bid_purchase', `bid:${bid.id}:seller`, 'bid', String(bid.id));
             }
             bid.status = 'won';
-            const clause = await tx.findOne(PlayerClause, { tournament: market.tournament, dependantPlayer: dependant });
-            if (clause) { clause.ownerParticipant = p; clause.updateDate = now; }
             summary.awardedPlayers++;
           } else {
             await changeMoney(tx, p, 0, -amount, 'release', `bid:${bid.id}:lost`, 'bid', String(bid.id));
@@ -113,9 +122,14 @@ export async function commitLeagueClosure(em: EntityManager, matchdayId: number)
 
     // 4. Next actual fixture round; do not invent matchdays if the season has finished.
     const laterClosed = await tx.findOne(Matchday, { league, season: date.season, matchdayNumber: { $gt: date.matchdayNumber }, closureCompletedAt: { $ne: null } });
-    const next = laterClosed ? null : await tx.findOne(Matchday, { league, season: date.season,
+    let next = laterClosed ? null : await tx.findOne(Matchday, { league, season: date.season,
       matchdayNumber: { $gt: date.matchdayNumber }, closureCompletedAt: null, status: { $ne: 'cancelled' },
     }, { orderBy: { matchdayNumber: 'asc' } });
+    if (!next && !laterClosed && (league.competitionFormat === 'mixed' || league.hasGroups) && !date.season.endsWith('-knockout')) {
+      const firstKnockout = await tx.findOne(Matchday, { league, season: `${date.season}-knockout`, status: { $ne: 'cancelled' } },
+        { orderBy: { matchdayNumber: 'asc' } });
+      if (firstKnockout && !firstKnockout.closureCompletedAt) next = firstKnockout;
+    }
     summary.nextMatchdayId = next?.id ?? null;
     if (next) {
       const teamIds = await getTeamIdsByLeague(tx as any, league.id!);
@@ -125,17 +139,15 @@ export async function commitLeagueClosure(em: EntityManager, matchdayId: number)
         const otherMarkets = await tx.find(MatchdayMarket, { tournament, closedAt: null }, { populate: [] });
         const otherIds = otherMarkets.flatMap(m => m.dependantPlayerIds);
         if (otherIds.length) for (const d of await tx.find(DependantPlayer, { id: { $in: otherIds } })) occupied.add(idOf(d.realPlayer));
-        const count = members.length * 3;
+        const alreadyPublished = new Set(otherMarkets
+          .filter(m => idOf(m.matchday) === next.id && !m.sellerParticipant && m.origin !== 'participant_sale')
+          .flatMap(m => m.dependantPlayerIds));
+        const count = Math.max(0, members.length * 3 - alreadyPublished.size);
         const candidates = count && teamIds.length ? await tx.find(RealPlayer, { active: true,
           realTeam: { $in: teamIds }, ...(occupied.size ? { id: { $nin: [...occupied] } } : {}),
         }) : [];
         if (candidates.length < count) throw new Error(`Not enough free players for tournament ${tournament.id}: need ${count}, found ${candidates.length}`);
-        const selected: DependantPlayer[] = [];
-        for (const player of randomSelection(candidates, count)) {
-          let d = await tx.findOne(DependantPlayer, { tournament, realPlayer: player });
-          if (!d) d = tx.create(DependantPlayer, { tournament, realPlayer: player, marketValue: 0, marketAppearances: 0, createdAt: now, updatedAt: now });
-          d.marketAppearances = Number(d.marketAppearances) + 1; selected.push(d);
-        }
+        const selected = await selectMarketPlayers(tx, tournament, candidates, count);
         await tx.flush();
         if (selected.length) tx.create(MatchdayMarket, { tournament, matchday: next, dependantPlayerIds: selected.map(d => d.id!),
           minimumPrice: 100, origin: 'system_matchday_refresh', creationDate: now, createdAt: now, updatedAt: now });
@@ -147,8 +159,15 @@ export async function commitLeagueClosure(em: EntityManager, matchdayId: number)
     // 5. Award once from this date's standings. Postponed corrections do not repay prizes.
     const points = await tx.find(ParticipantMatchdayPoints, { matchday: date });
     const byParticipant = new Map(points.map(p => [idOf(p.participant), Number(p.matchdayPoints)]));
+    const finishedMatches = tournaments.some(t => t.allowSquadChangesDuringMatchday)
+      ? await tx.find(GameMatch, { matchday: date, status: 'finalizado' }) : [];
+    const lastFinishedKickoff = Math.max(0, ...finishedMatches.map(match => match.startDateTime.getTime()));
     for (const tournament of tournaments) {
-      const members = participants.filter(p => idOf(p.tournament) === tournament.id);
+      const cutoff = Math.max(date.startDate?.getTime() ?? 0, tournament.allowSquadChangesDuringMatchday ? lastFinishedKickoff : 0);
+      const members = participants.filter(p => idOf(p.tournament) === tournament.id && Math.max(
+        p.joinDate?.getTime() ?? -Infinity, p.playingSince?.getTime() ?? -Infinity,
+        tournament.initialDrawCompletedAt?.getTime() ?? -Infinity,
+      ) < cutoff);
       const byId = new Map(members.map(p => [p.id!, p]));
       for (const reward of dateRewards(members.map(p => ({ id: p.id!, points: byParticipant.get(p.id!) ?? 0 })))) {
         const participant = byId.get(reward.id)!;
@@ -162,4 +181,41 @@ export async function commitLeagueClosure(em: EntityManager, matchdayId: number)
     await tx.flush();
     return { alreadyCompleted: false, ...summary };
   });
+}
+
+/**
+ * After a postponed match is recovered on an already closed date: participants who climbed in that date's
+ * ranking receive the difference between the prize they are now due and what they already received.
+ * Nobody is charged back. Only participants rewarded at the closure take part (same eligible group),
+ * and retired participants do not receive new money.
+ */
+export async function adjustMatchdayRewards(tx: EntityManager, league: League, date: Matchday, recoveryKey: string) {
+  const summary = { bonuses: 0, amount: 0 };
+  if (!date.closureCompletedAt) return summary; // the regular closure has not paid yet; it will use complete points
+  const tournaments = await tx.find(Tournament, { league, initialDrawState: { $in: [...PLAYING_DRAW_STATES] } }, { orderBy: { id: 'asc' } });
+  const points = await tx.find(ParticipantMatchdayPoints, { matchday: date });
+  const pointsByParticipant = new Map(points.map(p => [idOf(p.participant), Number(p.matchdayPoints)]));
+  for (const tournament of tournaments) {
+    const paidRows = await tx.find(Transaction, { tournament, type: 'matchday_reward', referenceTable: 'matchday', referenceId: String(date.id) });
+    const basePrefix = `reward:${tournament.id}:${date.id}:`;
+    const eligibleIds = new Set(paidRows.filter(row => String(row.eventKey ?? '').startsWith(basePrefix)).map(row => idOf(row.destinationParticipant)));
+    if (!eligibleIds.size) continue;
+    const paid = new Map<number, number>();
+    for (const row of paidRows) {
+      const id = idOf(row.destinationParticipant);
+      paid.set(id, (paid.get(id) ?? 0) + Number(row.amount));
+    }
+    const members = await tx.find(Participant, { id: { $in: [...eligibleIds] }, tournament }, { orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE });
+    const byId = new Map(members.map(p => [p.id!, p]));
+    for (const reward of dateRewards(members.map(p => ({ id: p.id!, points: pointsByParticipant.get(p.id!) ?? 0 })))) {
+      const participant = byId.get(reward.id)!;
+      const difference = reward.amount - (paid.get(reward.id) ?? 0);
+      if (difference <= 0 || participant.retiredAt) continue;
+      await changeMoney(tx, participant, difference, 0, 'matchday_reward',
+        `reward-adjust:${tournament.id}:${date.id}:${participant.id}:${recoveryKey}`, 'matchday', String(date.id));
+      summary.bonuses++; summary.amount += difference;
+    }
+  }
+  await tx.flush();
+  return summary;
 }

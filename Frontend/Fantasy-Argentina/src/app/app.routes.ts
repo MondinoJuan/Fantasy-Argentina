@@ -6,6 +6,7 @@ import { ModifyUserComponent } from './pages/modify-user/modify-user.component.j
 import { SuperadminMenuComponent } from './pages/superadmin-menu/superadmin-menu.component.js';
 import { FixtureComponent } from './pages/fixture/fixture.component.js';
 import { InsideTournamentComponent } from './pages/inside-tournament/inside-tournament.component.js';
+import { MatchdaySummaryComponent } from './pages/matchday-summary/matchday-summary.component.js';
 import { authGuard } from './guards/auth.guard';
 import { superadminGuard } from './guards/superadmin.guard';
 
@@ -18,14 +19,5 @@ export const routes: Routes = [
     {path: 'superadmin-menu', component: SuperadminMenuComponent, canActivate: [superadminGuard]},
     {path: 'fixture', component: FixtureComponent, canActivate: [authGuard]},
     {path: 'inside-tournament', component: InsideTournamentComponent, canActivate: [authGuard]},
-];
-
-export const routingComponents = [
-    LogInComponent,
-    SignUpComponent,
-    LandingPageComponent,
-    ModifyUserComponent,
-    SuperadminMenuComponent,
-    FixtureComponent,
-    InsideTournamentComponent,
+    {path: 'torneo/:tournamentId/resumen/:matchdayId', component: MatchdaySummaryComponent, canActivate: [authGuard]},
 ];

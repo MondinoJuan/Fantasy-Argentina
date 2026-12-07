@@ -45,17 +45,63 @@
     </header>
 
     <h1>{{ tournament?.name }}</h1>
+    <button type="button" *ngIf="isOrganizer && tournament?.initialDrawState !== 'drafting'" (click)="openOrganizer()">Administrar torneo</button>
+    <div class="negotiation-modal-backdrop" *ngIf="organizerOpen">
+      <section class="negotiation-modal organizer-modal" appAccessibleDialog aria-label="Administrar torneo" (dialogEscape)="!organizerBusy && (organizerOpen = false)">
+        <h2>Administrar torneo</h2>
+        <form (ngSubmit)="saveOrganizerSettings()">
+          <label>Cupo de participantes <input type="number" min="1" step="1" name="participantLimit" [(ngModel)]="organizerForm.participantLimit"></label>
+          <label *ngIf="isWaitingForStart">Arranque permitido desde <input type="datetime-local" name="startAllowedAt" [(ngModel)]="organizerForm.startAllowedAt"></label>
+          <label *ngIf="isWaitingForStart">Transferencias
+            <select name="transferMode" [(ngModel)]="organizerForm.transferMode">
+              <option value="immediate">Inmediatas</option>
+              <option value="deferred">Diferidas al cierre de la fecha</option>
+            </select>
+          </label>
+          <label>Cierre de inscripción <input type="datetime-local" name="registrationClosesAt" [(ngModel)]="organizerForm.registrationClosesAt"></label>
+          <label><input type="checkbox" name="registrationOpen" [(ngModel)]="organizerForm.registrationOpen"> Aceptar nuevas inscripciones</label>
+          <button type="submit" [disabled]="organizerBusy">Guardar configuración</button>
+        </form>
+        <label *ngIf="participantsOrdered.length > 1">Delegar organización
+          <select [(ngModel)]="nextOrganizerId">
+            <option [ngValue]="null">Elegí un participante</option>
+            <ng-container *ngFor="let member of participantsOrdered">
+              <option *ngIf="member.id !== loggedParticipantId" [ngValue]="member.id">{{ member.user?.username }}</option>
+            </ng-container>
+          </select>
+        </label>
+        <button *ngIf="nextOrganizerId" type="button" [disabled]="organizerBusy" (click)="delegateOrganization()">Confirmar delegación</button>
+        <p role="alert" *ngIf="organizerError">{{ organizerError }}</p>
+        <button type="button" *ngIf="!confirmTournamentDeletion" [disabled]="organizerBusy" (click)="confirmTournamentDeletion = true">Eliminar torneo…</button>
+        <p *ngIf="confirmTournamentDeletion">Se eliminarán el torneo, sus planteles y sus resultados.</p>
+        <button type="button" *ngIf="confirmTournamentDeletion" [disabled]="organizerBusy" (click)="deleteTournament()">Confirmar eliminación</button>
+        <button type="button" [disabled]="organizerBusy" (click)="organizerOpen = false">Cerrar</button>
+      </section>
+    </div>
     <nav class="tournament-nav" aria-label="Secciones del torneo">
       <button type="button" *ngFor="let item of sections" [disabled]="isWaitingForStart && item.id !== 'home' && item.id !== 'history'" [attr.aria-current]="activeSection === item.id ? 'page' : null" (click)="selectSection(item.id)">{{ item.label }}</button>
     </nav>
+    <p role="status" class="retired-notice" *ngIf="isRetired">Te retiraste de este torneo: podés consultar su historial, pero no operar en él.</p>
     <p role="status" aria-live="polite" *ngIf="notice">{{ notice }}</p>
-    <section class="panel" *ngIf="isWaitingForStart && activeSection === 'home'">
+    <section class="panel" *ngIf="isDraft && isWaitingForStart && activeSection === 'home' && tournamentId">
+      <app-draft-room
+        [tournamentId]="tournamentId"
+        [leagueId]="tournamentLeagueId"
+        [isCreator]="isOrganizer"
+        [invitationCode]="tournamentCode"
+        (started)="onDraftStarted()"
+        (finished)="onDraftFinished()"
+        (retired)="onDraftRetired()"
+      />
+    </section>
+    <section class="panel" *ngIf="!isDraft && isWaitingForStart && activeSection === 'home'">
       <h2>Sala de espera</h2>
-      <p>Invitá a tus amigos. Al arrancar se sortearán once titulares para cada participante, buscando promedios parecidos de las notas deportivas guardadas. Todavía no hay planteles ni mercado.</p>
+      <p>Invitá a tus amigos. Al arrancar se sortearán once titulares para cada participante, buscando promedios parecidos de la cotización de los jugadores. Todavía no hay planteles ni mercado.</p>
       <p>Participantes: {{ participantsOrdered.length }}</p>
       <ul><li *ngFor="let member of participantsOrdered">{{ member?.user?.username ?? 'Participante' }}{{ member?.user?.id === tournament?.creatorUserId ? ' · creador' : '' }}</li></ul>
       <button type="button" (click)="copyInvitation()">Copiar enlace de invitación</button>
       <button type="button" (click)="refreshLobby()" [disabled]="isStartingTournament">Actualizar participantes</button>
+      <p *ngIf="tournament?.startAllowedAt as start">Arranque permitido desde el {{ start | date:'dd/MM/yyyy HH:mm' }}.</p>
       <button type="button" *ngIf="canStartTournament" (click)="startTournament()" [disabled]="isStartingTournament">{{ isStartingTournament ? 'Sorteando…' : 'Arrancar torneo' }}</button>
       <p *ngIf="!canStartTournament">El creador arrancará el torneo cuando estén listos. Usá Actualizar participantes para comprobar si ya empezó.</p>
       <p role="alert" *ngIf="startTournamentError">{{ startTournamentError }}</p>
@@ -65,7 +111,8 @@
       <h2>Tu próxima decisión</h2>
       <p>Ofertas pendientes de tu respuesta: <strong>{{ pendingNegotiations }}</strong>.</p>
       <p>Tenés {{ loggedParticipantBidSummaries.length }} pujas con dinero reservado.</p>
-      <p *ngIf="currentMatchday as current">Fecha {{ current.matchdayNumber }}. Próxima resolución de pujas: {{ (scheduledClosure?.nextWorkerAttemptAt ?? current.autoUpdateAt) | date:'dd/MM/yyyy HH:mm' }}. Puede demorarse si un partido sigue en curso.</p>
+      <p *ngIf="currentMatchday as current; else noOpenMarket">Fecha {{ current.matchdayNumber }}. Podés ofertar hasta el {{ currentBidDeadline | date:'dd/MM/yyyy HH:mm' }}.</p>
+      <ng-template #noOpenMarket><p>Por ahora no hay un mercado con el plazo de pujas abierto.</p></ng-template>
       <p *ngIf="currentMatchday as current">{{ tournament?.allowSquadChangesDuringMatchday ? 'Cada partido usa la alineación vigente a su inicio.' : 'La alineación cierra al comenzar la fecha.' }} Inicio de fecha: {{ current.startDate | date:'dd/MM/yyyy HH:mm' }}.</p>
       <p *ngIf="automationSchedule !== null">Partidos pendientes de recuperación: {{ pendingMatchCount }}.</p>
       <p *ngIf="automationSchedule === null">El estado de recuperación de partidos no está disponible.</p>
@@ -149,6 +196,8 @@
           *ngFor="let item of filteredMarketDependantIds"
           [dependantPlayerId]="item.dependantPlayerId"
           [marketId]="item.marketId"
+          [bidDeadline]="item.bidDeadline"
+          [serverClockSkewMs]="serverClockSkewMs"
           [tournamentId]="tournament?.id"
           [leagueId]="tournamentLeagueId"
           [participantId]="participant?.id"
@@ -166,6 +215,8 @@
 
     <section class="panel" [hidden]="activeSection !== 'market'">
       <h2>Negociaciones</h2>
+      <p *ngIf="tournament?.transferMode === 'deferred'">Las transferencias confirmadas durante una fecha se aplican al cierre. El comprador reserva el importe al confirmar.</p>
+      <p class="state error" role="alert" *ngIf="negotiationActionError">{{ negotiationActionError }}</p>
       <label class="negotiation-accepted-toggle">
         <input
           class="ui-switch"
@@ -186,18 +237,19 @@
             Vendedor: {{ negotiation?.sellerParticipant?.user?.username ?? ('Participante #' + (negotiation?.sellerParticipant?.id ?? '?')) }}
           </p>
           <p>Oferta: ${{ (negotiation?.agreedAmount ?? 0) | number:'1.0-0' }} — Estado: {{ statusLabel(negotiation?.status ?? 'active') }}</p>
+          <p *ngIf="negotiation?.status === 'accepted' && !negotiation?.effectiveDate && tournament?.transferMode === 'deferred'">Transferencia pendiente de cierre.</p>
 
           <div class="actions">
-            <button type="button" *ngIf="canCancelNegotiation(negotiation)" (click)="cancelNegotiation(negotiation)">Cancelar</button>
+            <button type="button" *ngIf="canCancelNegotiation(negotiation)" (click)="cancelNegotiation(negotiation)" [disabled]="isNegotiationActionPending(negotiation)">Cancelar</button>
             <button
               type="button"
               *ngIf="canRespondToNegotiation(negotiation)"
               (click)="acceptNegotiation(negotiation)"
-              [disabled]="!canAcceptNegotiation(negotiation)">
+              [disabled]="isNegotiationActionPending(negotiation) || !canAcceptNegotiation(negotiation)">
               Aceptar
             </button>
-            <button type="button" *ngIf="canRespondToNegotiation(negotiation)" (click)="rejectNegotiation(negotiation)">Rechazar</button>
-            <button type="button" *ngIf="canRespondToNegotiation(negotiation)" (click)="openCounterNegotiationModal(negotiation)">Modificar monto</button>
+            <button type="button" *ngIf="canRespondToNegotiation(negotiation)" (click)="rejectNegotiation(negotiation)" [disabled]="isNegotiationActionPending(negotiation)">Rechazar</button>
+            <button type="button" *ngIf="canRespondToNegotiation(negotiation)" (click)="openCounterNegotiationModal(negotiation)" [disabled]="isNegotiationActionPending(negotiation)">Modificar monto</button>
           </div>
           <p class="state error negotiation-accept-hint" *ngIf="canRespondToNegotiation(negotiation) && getNegotiationAcceptHint(negotiation)">
             {{ getNegotiationAcceptHint(negotiation) }}
@@ -245,6 +297,7 @@
         [clauseEnabled]="isClauseEnabled"
         [highlighted]="loggedParticipantId === listedParticipant?.id"
         (updated)="onRivalListUpdated()"
+        (operationNotice)="notice = $event"
       />
     </section>
 
@@ -258,6 +311,8 @@
           </select>
         </label>
       </div>
+      <p *ngIf="selectedRankingScope !== 'total' && !rankingRows.length">Todavía no hay puntajes registrados para esta fecha.</p>
+      <button *ngIf="hasShareableRanking" type="button" (click)="openMatchdaySummary()">Ver y compartir resumen</button>
       <ol>
         <li *ngFor="let row of rankingRows; let i = index" [value]="rankAt(i)">{{ row.participantName }} — {{ row.points }} pts</li>
       </ol>

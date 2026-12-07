@@ -1,3 +1,4 @@
+import { PLAYING_DRAW_STATES } from '../shared/domain-enums.js';
 import { evolveLeaguePrices } from '../shared/services/playerPrices.service.js';
 import { randomUUID } from 'node:crypto';
 import { LockMode } from '@mikro-orm/core';
@@ -11,7 +12,7 @@ import { League } from '../Entities/League/league.entity.js';
 import { fetchMatchRatingsForAutomation, syncPlayedMatchesResultsForCompetition } from '../Entities/ExternalApi/externalApi.controler.js';
 import { captureDueLineups } from '../shared/services/historicalLineup.service.js';
 import { recalculateMatchdayPoints } from '../Entities/Tournament/services/matchdayPoints.service.js';
-import { commitLeagueClosure } from './leagueClosure.service.js';
+import { adjustMatchdayRewards, commitLeagueClosure } from './leagueClosure.service.js';
 import { closureTime, hoursAfter } from './closure-policy.js';
 
 let schedulerStarted = false;
@@ -21,6 +22,8 @@ const enabled = (process.env.MATCHDAY_AUTOMATION_ENABLED ?? 'true').toLowerCase(
 const seedIntervalMs = Math.max(60_000, Number(process.env.MATCHDAY_AUTOMATION_SEED_INTERVAL_MS) || 600_000);
 const processIntervalMs = Math.max(10_000, Number(process.env.MATCHDAY_AUTOMATION_PROCESS_INTERVAL_MS) || 60_000);
 const later = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+// Failed closures/recoveries retry slowly to save provider quota; local contention retries soon.
+const errorRetryHours = Math.max(1, Number(process.env.MATCHDAY_AUTOMATION_ERROR_RETRY_HOURS) || 8);
 const timingPolicy = 'kickoff-plus-5h-v2';
 const idOf = (v: any): number => Number(v?.id ?? v);
 
@@ -49,7 +52,10 @@ async function ensureJob(league: League, matchday: Matchday, step: MatchdayAutom
 /** The persistent flag survives a change from postponed back to scheduled/finalizado. */
 async function trackPending(leagueId: number, classifyDateId?: number) {
   const em = orm.em.fork();
-  const matches = await em.find(GameMatch, { league: leagueId }, { populate: ['matchday', 'league'] });
+  // Only rows that can change state here: postponed, already pending, or the date being classified.
+  const matches = await em.find(GameMatch, { league: leagueId, $or: [
+    { status: 'postponed' }, { pendingRecovery: true }, ...(classifyDateId ? [{ matchday: classifyDateId }] : []),
+  ] }, { populate: ['matchday', 'league'] });
   const now = new Date();
   for (const match of matches) {
     const unplayed = match.status === 'postponed' || (match.matchday.id === classifyDateId && match.status === 'scheduled'
@@ -61,6 +67,7 @@ async function trackPending(leagueId: number, classifyDateId?: number) {
   await em.flush();
   for (const match of matches) {
     if (!match.pendingRecovery || match.status === 'cancelled' || match.status === 'postponed') continue;
+    if (match.matchday.closureSummary?.skipped) continue; // date played before any tournament existed
     const rescheduled = match.pendingOriginalStart && match.startDateTime.getTime() !== match.pendingOriginalStart.getTime();
     if (rescheduled || ['finalizado', 'in_progress'].includes(match.status)) {
       await ensureJob(match.league, match.matchday, 'postponed_match_sum', hoursAfter(match.startDateTime, 5),
@@ -116,7 +123,7 @@ export async function runLeagueMatchdayClosure(matchdayId: number): Promise<{ co
 async function recoverMatch(job: MatchdayAutomationJob): Promise<Date | null> {
   let em = orm.em.fork();
   let match = await em.findOneOrFail(GameMatch, { id: idOf(job.gameMatch) }, { populate: ['league', 'matchday'] });
-  if (!match.pendingRecovery || match.recoveryCompletedAt || match.status === 'cancelled') return null;
+  if (!match.pendingRecovery || match.recoveryCompletedAt || match.status === 'cancelled' || match.matchday.closureSummary?.skipped) return null;
   const plannedAt = hoursAfter(match.startDateTime, 5);
   if (plannedAt > new Date()) return plannedAt;
   await synchronize(match.league.idEnApi!, [match.id!]);
@@ -136,6 +143,8 @@ async function recoverMatch(job: MatchdayAutomationJob): Promise<Date | null> {
     if (fresh.recoveryCompletedAt) return;
     // Whole-round rebuild preserves other matches and updates only historical contributions.
     await recalculateMatchdayPoints(tx, fresh.league, fresh.matchday);
+    // Prizes already paid are never repeated: only climbers receive the difference (bonus).
+    await adjustMatchdayRewards(tx, fresh.league, fresh.matchday, `match-${fresh.id}`);
     fresh.pendingRecovery = false; fresh.recoveryCompletedAt = new Date();
     await tx.flush();
   });
@@ -147,17 +156,32 @@ export async function seedMatchdayJobs() {
   seeding = true;
   try {
     const em = orm.em.fork();
-    const tournaments = await em.find(Tournament, { initialDrawState: { $ne: 'waiting' } }, { populate: ['league'] });
+    const tournaments = await em.find(Tournament, { initialDrawState: { $in: [...PLAYING_DRAW_STATES] } }, { populate: ['league'] });
     const members = tournaments.length ? await em.find(Participant, { tournament: { $in: tournaments.map(t => t.id!) }, retiredAt: null }) : [];
     const activeTournamentIds = new Set(members.map(p => idOf(p.tournament)));
-    const leagues = new Map(tournaments.filter(t => activeTournamentIds.has(t.id!)).map(t => [idOf(t.league), t.league]));
+    const active = tournaments.filter(t => activeTournamentIds.has(t.id!));
+    const leagues = new Map(active.map(t => [idOf(t.league), t.league]));
+    // Dates that finished before the first tournament of the league started affect nobody: they are marked
+    // closed without provider calls, points, markets or prizes.
+    const firstStartByLeague = new Map<number, number>();
+    for (const t of active) {
+      const start = new Date((t.initialDrawCompletedAt ?? t.creationDate) as any).getTime();
+      if (!Number.isFinite(start)) { firstStartByLeague.set(idOf(t.league), -Infinity); continue; }
+      firstStartByLeague.set(idOf(t.league), Math.min(firstStartByLeague.get(idOf(t.league)) ?? Infinity, start));
+    }
     for (const league of leagues.values()) {
       await trackPending(league.id!);
+      const firstStart = firstStartByLeague.get(league.id!) ?? -Infinity;
       const dates = await em.find(Matchday, { league, closureCompletedAt: null, status: { $ne: 'cancelled' } }, { orderBy: [{ season: 'asc' }, { matchdayNumber: 'asc' }] });
       for (const date of dates) {
         const matches = await em.find(GameMatch, { matchday: date });
         if (!matches.length) continue;
         const plannedAt = closureTime(matches)!;
+        if (plannedAt.getTime() < firstStart) {
+          date.closureCompletedAt = new Date(); date.status = 'completed'; date.autoUpdateAt = null;
+          date.closureSummary = { skipped: 'before_first_tournament', firstTournamentStart: new Date(firstStart).toISOString() };
+          continue;
+        }
         await ensureJob(league, date, 'matchday_closure', plannedAt, 'closure:' + league.id + ':' + date.id);
         const job = await orm.em.fork().findOne(MatchdayAutomationJob, { idempotencyKey: 'closure:' + league.id + ':' + date.id });
         date.autoUpdateAt = job?.runAt ?? plannedAt;
@@ -203,7 +227,9 @@ export async function processDueMatchdayJobs() {
       } catch (error: any) {
         const message = String(error?.message ?? error).slice(0, 4000);
         const rateLimited = /429|rate.?limit|quota|too.?many/i.test(message);
-        await orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, { status: 'pending', runAt: rateLimited ? hoursAfter(new Date(), 24) : later(Math.min(60, 5 * (Number(job.attempts) + 1))),
+        const localBusy = /process busy/i.test(message);
+        await orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, { status: 'pending',
+          runAt: rateLimited ? hoursAfter(new Date(), 24) : localBusy ? later(5) : hoursAfter(new Date(), errorRetryHours),
           lastError: message, leaseUntil: null, leaseToken: null });
         console.error('[matchday-automation][job=' + job.id + ']', message);
       } finally { clearInterval(heartbeat); }

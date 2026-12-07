@@ -17,8 +17,9 @@
     <small class="mc-team">{{ player.teamName }}</small>
     <span class="mc-score">Total: {{ player.totalScore | number:'1.0-0' }} pts</span>
     <span class="mc-bids">Ofertas: {{ player.totalBids }}</span>
-    <p class="mc-name">${{ player.translatedValue | number:'1.2-2' }}</p>
-    <button type="button" class="mc-bid-btn" (click)="onBidClick()">Ofertar</button>
+    <p class="mc-name" *ngIf="player.translatedValue !== null; else missingQuote">${{ player.translatedValue | number:'1.2-2' }}</p>
+    <ng-template #missingQuote><p>Cotización no disponible</p></ng-template>
+    <button type="button" class="mc-bid-btn" (click)="onBidClick()">{{ player.translatedValue === null || !isBidWindowOpen ? 'Ver puja' : 'Ofertar' }}</button>
   </article>
 </ng-container>
 
@@ -29,10 +30,12 @@
     <p *ngIf="existingBidForSelectedPlayer" class="alert">Ya ofertaste por este jugador: ${{ existingBidForSelectedPlayer?.offeredAmount }}. Podés modificarla.</p>
     <label>
       Monto
-      <input type="number" min="1" step="1" [(ngModel)]="bidAmount" />
-      <p class="state" *ngIf="player">
+      <input type="number" min="1" step="1" [(ngModel)]="bidAmount" [disabled]="player.translatedValue === null || !isBidWindowOpen" />
+      <p class="state" *ngIf="player.translatedValue !== null && isBidWindowOpen">
         La oferta debe alcanzar la cotización del jugador, en unidades enteras.
       </p>
+      <p class="state" *ngIf="player.translatedValue === null">La cotización todavía no está disponible.</p>
+      <p class="state" *ngIf="!isBidWindowOpen">Terminó el plazo para ofertar.</p>
     </label>
     <p class="state error" *ngIf="bidError">{{ bidError }}</p>
     <div class="toolbar">

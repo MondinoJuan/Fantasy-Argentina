@@ -14,6 +14,7 @@ import {
   getSportsApiProBuildCompetitionFixtureJob,
   getSportsApiProLocalPersistedFixture,
   getSportsApiProRankingsWithLocalPerformances as postSportsApiProRankingsWithLocalPerformances,
+  getRankingsJob,
   postSportsApiProSyncPlayedMatchesResults,
   getSportsApiProSyncPlayedMatchesResultsJob,
 } from './externalApi.controler.js';
@@ -34,6 +35,7 @@ ExternalApiRouter.post('/sportsapipro/fixture/build-competition', postSportsApiP
 ExternalApiRouter.get('/sportsapipro/fixture/build-competition/:jobId', getSportsApiProBuildCompetitionFixtureJob);
 ExternalApiRouter.get('/sportsapipro/fixture/local', getSportsApiProLocalPersistedFixture);
 ExternalApiRouter.post('/sportsapipro/rankings/player-performances', postSportsApiProRankingsWithLocalPerformances);
+ExternalApiRouter.get('/sportsapipro/rankings/player-performances/:jobId', getRankingsJob);
 ExternalApiRouter.post('/sportsapipro/fixture/sync-played-results', postSportsApiProSyncPlayedMatchesResults);
 ExternalApiRouter.get('/sportsapipro/fixture/sync-played-results/:jobId', getSportsApiProSyncPlayedMatchesResultsJob);
 

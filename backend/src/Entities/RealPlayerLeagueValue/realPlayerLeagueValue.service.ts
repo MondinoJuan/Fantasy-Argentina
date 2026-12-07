@@ -13,13 +13,13 @@ export async function upsertRealPlayerLeagueTranslatedValue(
   });
 
   if (existing) {
-    // An explicit administrator reset establishes a new baseline, never replay old changes onto it.
-    if (existing.translatedValue !== params.translatedValue) {
-      existing.evolutionBase = null;
-      existing.evolutionHistory = null;
-      existing.evolutionStartedAt = new Date();
-    }
+    // Only players without a price receive one. An existing (possibly evolved) price and its history are never
+    // overwritten, so re-running the translation cannot erase the form-based evolution.
+    if (existing.translatedValue != null || params.translatedValue == null) return existing;
     existing.translatedValue = params.translatedValue;
+    existing.evolutionBase = null;
+    existing.evolutionHistory = null;
+    existing.evolutionStartedAt = new Date();
     return existing;
   }
 

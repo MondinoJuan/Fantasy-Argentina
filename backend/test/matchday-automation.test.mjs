@@ -36,7 +36,7 @@ test('bid ties resolve deterministically and markets draw without duplicates', (
   assert.deepEqual(randomSelection([1, 2, 3, 4], 3, () => 0), [1, 2, 3]);
 });
 
-const names = ['League', 'Matchday', 'Tournament', 'Participant', 'ParticipantSquad', 'MatchdayMarket', 'Bid', 'DependantPlayer', 'RealPlayer', 'ParticipantMatchdayPoints', 'GameMatch', 'MatchdayAutomationJob', 'PlayerOwnership', 'OwnershipMovement', 'Transaction', 'Negotiation', 'PlayerClause'];
+const names = ['League', 'UltSeason', 'Matchday', 'Tournament', 'Participant', 'ParticipantSquad', 'MatchdayMarket', 'Bid', 'DependantPlayer', 'RealPlayer', 'RealPlayerLeagueValue', 'PlayerPerformance', 'ParticipantMatchdayPoints', 'GameMatch', 'MatchdayAutomationJob', 'PlayerOwnership', 'OwnershipMovement', 'Transaction', 'Negotiation', 'PlayerClause', 'PendingTransfer', 'Shielding', 'DraftPick'];
 const classesUrl = dataUrl(names.map(n => `export class ${n} {}`).join('\n'));
 const classes = await import(classesUrl);
 const aliases = new Map([['@mikro-orm/core', dataUrl("export const LockMode = { PESSIMISTIC_WRITE: 'write' }; export const FlushMode = { COMMIT: 'commit' };")], ['node:crypto', dataUrl("let n=0; export function randomUUID() { return 'test-' + ++n; }")]]);
@@ -45,7 +45,8 @@ aliases.set(new URL('../src/Entities/RealTeamLeagueParticipation/realTeamLeagueP
   dataUrl('export async function getTeamIdsByLeague() { return [1]; }'));
 aliases.set(new URL('../src/Entities/Tournament/services/matchdayPoints.service.js', import.meta.url).href,
   dataUrl('export async function recalculateMatchdayPoints(em, league, date) { return globalThis.scoreClosure(em, league, date); }'));
-const { commitLeagueClosure } = await import(moduleUrl(new URL('../src/automation/leagueClosure.service.ts', import.meta.url), aliases));
+const { commitLeagueClosure, adjustMatchdayRewards } = await import(moduleUrl(new URL('../src/automation/leagueClosure.service.ts', import.meta.url), aliases));
+const { matchdaySummary } = await import(moduleUrl(new URL('../src/Entities/Tournament/services/matchdaySummary.service.ts', import.meta.url), aliases));
 const id = v => v?.id ?? v;
 function matches(row, query) {
   return Object.entries(query).every(([key, value]) => {
@@ -77,8 +78,22 @@ schedulerAliases.set(new URL('../src/Entities/ExternalApi/externalApi.controler.
 schedulerAliases.set(new URL('../src/shared/services/historicalLineup.service.js', import.meta.url).href,
   dataUrl('export async function captureDueLineups() {}'));
 schedulerAliases.set(new URL('../src/automation/leagueClosure.service.js', import.meta.url).href,
-  dataUrl('export async function commitLeagueClosure(...args) { return globalThis.commitClosure(...args); }'));
+  dataUrl('export async function commitLeagueClosure(...args) { return globalThis.commitClosure(...args); } export async function adjustMatchdayRewards(...args) { return globalThis.adjustRewards ? globalThis.adjustRewards(...args) : { bonuses: 0, amount: 0 }; }'));
 const scheduler = await import(moduleUrl(new URL('../src/automation/matchdayAutomation.service.ts', import.meta.url), schedulerAliases));
+const knockoutAliases = new Map(schedulerAliases);
+knockoutAliases.set(new URL('../src/integrations/sportsapipro/sportsapipro.client.js', import.meta.url).href,
+  dataUrl('export async function requestSportsApiPro(path) { return globalThis.knockoutProvider(path); }'));
+const { persistLeagueKnockoutStageByIdEnApi } = await import(moduleUrl(
+  new URL('../src/Entities/League/services/persistLeagueKnockoutStage.service.ts', import.meta.url), knockoutAliases));
+const ratingsAliases = new Map(knockoutAliases);
+ratingsAliases.delete(new URL('../src/Entities/ExternalApi/externalApi.controler.js', import.meta.url).href);
+ratingsAliases.set(new URL('../src/Entities/RealTeam/realTeam.entity.js', import.meta.url).href,
+  dataUrl('export class RealTeam {}'));
+ratingsAliases.set(new URL('../src/Entities/ExternalApi/services/index.js', import.meta.url).href, dataUrl([
+  'buildFixtureFromEventRefsService', 'collectFixtureEventRefsFromTeamsService', 'getCompetitionTeamsBySportAndCompetitionService',
+  'getLatestMatchdayResultsWithPlayerRatingsService', 'getSportsApiProAllowedLeaguesService', 'getSportsApiProPlayerByIdService',
+  'getSportsApiProPlayersByTeamService', 'getPlayersByAthleteIdService', 'getSportsApiProTeamDetailByTeamService', 'getSportsApiProTeamsByLeagueService',
+].map(name => `export function ${name}() {}`).join('\n')));
 
 function schedulerFixture() {
   const f = fixture();
@@ -107,6 +122,79 @@ test('orchestrator fetches ratings before calling the economic transaction', asy
   assert.deepEqual(f.apiEvents.map(e => e[0]), ['status', 'ratings', 'commit']);
   await scheduler.runLeagueMatchdayClosure(1);
   assert.equal(f.apiEvents.length, 3, 'completed closure does not query or pay again');
+});
+
+test('knockout import preserves both legs, their own status and kickoff, and can be repeated', async () => {
+  const f = schedulerFixture();
+  f.date.league.knockoutStage = true;
+  f.em.create(classes.UltSeason, { league: f.date.league, idEnApi: 2020 });
+  f.em.assign = Object.assign;
+  globalThis.knockoutProvider = async path => {
+    if (path.endsWith('/knockout')) return { success: true, data: { cupTrees: [{ rounds: [{ order: 1, blocks: [{
+      events: [101, 102, 101], seriesStartDateTimestamp: time.getTime() / 1000, finished: true, homeTeamScore: 3, awayTeamScore: 2,
+    }] }] }] } };
+    const first = path.endsWith('/101');
+    return { success: true, data: { event: {
+      startTimestamp: (first ? time : hoursAfter(time, 168)).getTime() / 1000,
+      homeTeam: { name: first ? 'A' : 'B' }, awayTeam: { name: first ? 'B' : 'A' },
+      homeScore: { current: first ? 1 : -1 }, awayScore: { current: first ? 0 : -1 },
+      status: { type: first ? 'finished' : 'notstarted' },
+    } } };
+  };
+  const result = await persistLeagueKnockoutStageByIdEnApi(47);
+  assert.equal(result.summary.createdMatches, 2);
+  const fixtures = f.tables.get('GameMatch');
+  assert.deepEqual(fixtures.map(m => [m.externalApiId, m.homeTeam, m.homeScore, m.status]), [
+    ['101', 'A', 1, 'finalizado'], ['102', 'B', null, 'scheduled'],
+  ]);
+  assert.equal(fixtures[0].matchday.autoUpdateAt.getTime(), hoursAfter(time, 173).getTime());
+  assert.equal((await persistLeagueKnockoutStageByIdEnApi(47)).summary.updatedMatches, 2);
+  assert.equal(fixtures.length, 2);
+});
+
+test('ratings keep a stored note on partial resync, use zero for new gaps and replace it with a valid note later', async () => {
+  const f = schedulerFixture();
+  const match = f.addMatch({ externalApiId: '101' });
+  const players = f.tables.get('RealPlayer').slice(0, 2);
+  players.forEach((player, index) => { player.idEnApi = index + 101; });
+  const stored = { realPlayer: players[0], match, league: match.league, pointsObtained: 7.2 };
+  f.tables.set('PlayerPerformance', [stored]);
+  const { fetchMatchRatingsForAutomation } = await import(moduleUrl(
+    new URL('../src/Entities/ExternalApi/externalApi.controler.ts', import.meta.url), ratingsAliases));
+  const row = (player, rating) => ({ played: true, player: { id: player.idEnApi }, statistics: { rating } });
+  globalThis.knockoutProvider = async () => ({ success: true, data: { home: { players: [row(players[0])] }, away: { players: [row(players[1])] } } });
+  await fetchMatchRatingsForAutomation(47, [match.id]);
+  const performances = f.tables.get('PlayerPerformance');
+  assert.equal(stored.pointsObtained, 7.2);
+  assert.equal(performances[1].pointsObtained, 0);
+  globalThis.knockoutProvider = async () => ({ success: true, data: { home: { players: [row(players[0], '7.5')] }, away: { players: [row(players[1], 6.3)] } } });
+  await fetchMatchRatingsForAutomation(47, [match.id]);
+  assert.deepEqual(performances.map(performance => performance.pointsObtained), [7.5, 6.3]);
+});
+
+test('manual recovery requests ratings only from finalized matches in the selected local date', async () => {
+  const f = schedulerFixture();
+  const first = f.addMatch({ externalApiId: '201' });
+  f.addMatch({ id: 2, externalApiId: '202', matchday: f.next });
+  f.addMatch({ id: 3, externalApiId: '203', status: 'scheduled' });
+  f.tables.get('PlayerPerformance').length = 0;
+  const players = f.tables.get('RealPlayer').slice(0, 2);
+  players.forEach((player, index) => { player.idEnApi = index + 201; });
+  const requested = [];
+  globalThis.knockoutProvider = async path => {
+    requested.push(path);
+    const row = player => ({ played: true, player: { id: player.idEnApi }, statistics: { rating: 7 } });
+    return { success: true, data: { home: { players: [row(players[0])] }, away: { players: [row(players[1])] } } };
+  };
+  const controller = await import(moduleUrl(new URL('../src/Entities/ExternalApi/externalApi.controler.ts', import.meta.url), ratingsAliases));
+  const response = { status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } };
+  await controller.getSportsApiProRankingsWithLocalPerformances({ body: { competitionId: 47, matchdayId: f.date.id } }, response);
+  assert.equal(response.code, 202);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requested, ['/api/match/201/lineups']);
+  assert.ok(f.tables.get('PlayerPerformance').every(row => row.match === first));
+  controller.getRankingsJob({ params: { jobId: response.body.jobId } }, response);
+  assert.equal(response.body.data.status, 'completed');
 });
 test('no API calls before kickoff plus five hours, and API errors prevent settlement', async () => {
   const f = schedulerFixture(); const m = f.addMatch({ startDateTime: hoursAfter(new Date(), -3), finishedAt: null });
@@ -192,11 +280,13 @@ test('recovery at five hours refreshes ratings and rebuilds scores without anoth
     step: 'postponed_match_sum', status: 'pending', runAt: hoursAfter(new Date(), -1), attempts: 0,
     payload: { kickoff: m.startDateTime.toISOString() }, idempotencyKey: 'recovery-test' });
   globalThis.scoreClosure = async () => { f.apiEvents.push(['recalculate']); };
+  globalThis.adjustRewards = async () => { f.apiEvents.push(['adjust']); return { bonuses: 0, amount: 0 }; };
   await scheduler.processDueMatchdayJobs();
+  delete globalThis.adjustRewards;
   assert.equal(job.status, 'completed');
   assert.ok(m.recoveryCompletedAt);
   assert.equal(m.pendingRecovery, false);
-  assert.deepEqual(f.apiEvents.map(e => e[0]), ['status', 'ratings', 'recalculate']);
+  assert.deepEqual(f.apiEvents.map(e => e[0]), ['status', 'ratings', 'recalculate', 'adjust']);
   assert.ok(f.participants.every(p => p.bankBudget === 20e6));
 });
 test('API errors keep recovery pending with its reservation-free economic state unchanged', async () => {
@@ -250,7 +340,7 @@ function fixture({ insufficientPlayers = false, failScore = false, fullSquad = f
   const next = add('Matchday', { id: 2, league, season: '2020', matchdayNumber: 2 });
   const participants = [];
   for (let t = 1; t <= 2; t++) {
-    const tournament = add('Tournament', { id: t, league });
+    const tournament = add('Tournament', { id: t, league, initialDrawState: 'completed' });
     for (let j = 0; j < 2; j++) {
       const p = add('Participant', { id: participants.length + 1, tournament, bankBudget: 20e6, availableMoney: 20e6, reservedMoney: 0 }); participants.push(p);
       add('RealPlayer', { id: 100 + p.id, active: true, realTeam: 1 });
@@ -334,6 +424,33 @@ test('retired members retain their records but receive no prize and add no new m
   assert.equal(f.tables.get('Participant').length, 4);
 });
 
+test('closure excludes participants who had not started when the date was played from its prizes', async () => {
+  const f = fixture();
+  f.date.startDate = time;
+  f.participants[0].playingSince = hoursAfter(time, 6);
+  const result = await commitLeagueClosure(f.em, 1);
+  assert.equal(result.rewardedParticipants, 3);
+  assert.equal(f.participants[0].bankBudget, 17e6);
+  assert.equal(f.tables.get('Transaction').some(row => row.eventKey === 'reward:1:1:1'), false);
+});
+
+test('the last group date publishes to the first knockout date and only fills the missing system slots', async () => {
+  const f = fixture();
+  f.date.league.competitionFormat = 'mixed';
+  f.next.season = '2020-knockout';
+  f.next.matchdayNumber = 1;
+  const tournament = f.participants[0].tournament;
+  const player = f.tables.get('RealPlayer').find(row => row.id === 11);
+  const listed = f.em.create(classes.DependantPlayer, { tournament, realPlayer: player, marketAppearances: 1 });
+  const sold = f.em.create(classes.DependantPlayer, { tournament, realPlayer: f.tables.get('RealPlayer').find(row => row.id === 101) });
+  f.em.create(classes.MatchdayMarket, { tournament, matchday: f.next, dependantPlayerIds: [listed.id], origin: 'system_initial_market' });
+  f.em.create(classes.MatchdayMarket, { tournament, matchday: f.next, dependantPlayerIds: [sold.id], origin: 'participant_sale', sellerParticipant: f.participants[0] });
+  const result = await commitLeagueClosure(f.em, 1);
+  assert.equal(result.nextMatchdayId, f.next.id);
+  const open = f.tables.get('MatchdayMarket').filter(row => row.tournament === tournament && row.matchday === f.next && !row.closedAt);
+  assert.deepEqual(open.map(row => row.dependantPlayerIds.length), [1, 1, 5]);
+});
+
 test('league closures leave waiting tournaments, their budgets and markets untouched', async () => {
   const f = fixture();
   const waiting = f.tables.get('Tournament')[1]; waiting.initialDrawState = 'waiting';
@@ -364,6 +481,51 @@ test('a full substitutes bench rejects the highest offer and releases its reserv
   assert.equal(f.participants[1].bankBudget, 19e6);
   assert.equal(f.tables.get('ParticipantSquad')[1].substitutesRealPlayersIds.includes(10), true);
 });
+
+test('the automatic closure settles a deferred negotiation and records its ownership movement once', async () => {
+  const f = fixture();
+  const [seller, buyer] = f.participants;
+  const tournament = seller.tournament;
+  tournament.transferMode = 'deferred';
+  const player = f.tables.get('RealPlayer').find(row => row.id === 101);
+  const dependantPlayer = f.em.create(classes.DependantPlayer, { tournament, realPlayer: player });
+  const negotiation = f.em.create(classes.Negotiation, { tournament, dependantPlayer, status: 'accepted', reservedAmount: 0 });
+  buyer.reservedMoney += 1e6;
+  buyer.availableMoney -= 1e6;
+  f.em.create(classes.PendingTransfer, { tournament, matchday: f.date, buyer, seller, realPlayer: player, amount: 1e6, negotiation });
+  await commitLeagueClosure(f.em, 1);
+  assert.equal(f.tables.get('PendingTransfer').length, 0);
+  assert.ok(negotiation.effectiveDate instanceof Date);
+  assert.equal(buyer.reservedMoney, 0);
+  assert.equal(f.tables.get('PlayerOwnership').find(row => id(row.realPlayer) === 101 && row.tournament === tournament).owner.id, buyer.id);
+  assert.equal(f.tables.get('OwnershipMovement').filter(row => row.reason === 'deferred:1').length, 1);
+  await commitLeagueClosure(f.em, 1);
+  assert.equal(f.tables.get('OwnershipMovement').filter(row => row.reason === 'deferred:1').length, 1);
+});
+test('shared summary only exposes results and winning names for the requested closed tournament date', async () => {
+  const f = fixture();
+  f.date.startDate = time;
+  const tournament = f.participants[0].tournament;
+  tournament.name = 'Torneo de prueba';
+  await assert.rejects(matchdaySummary(f.em, tournament, 1), /cuando cierra/);
+  f.date.closureCompletedAt = hoursAfter(time, 5);
+  f.participants.forEach((player, index) => { player.user = { username: `P${index + 1}`, mail: 'private' }; });
+  const history = f.em.create(classes.Matchday, { league: f.date.league, startDate: hoursAfter(time, -24), closureCompletedAt: hoursAfter(time, -19) });
+  for (const [participant, matchday, matchdayPoints] of [[f.participants[0], history, 1], [f.participants[1], history, 5],
+    [f.participants[0], f.date, 15], [f.participants[1], f.date, 5], [f.participants[2], f.date, 99]]) {
+    f.em.create(classes.ParticipantMatchdayPoints, { participant, matchday, matchdayPoints });
+  }
+  f.tables.get('MatchdayMarket')[0].closedAt = f.date.closureCompletedAt;
+  const first = f.tables.get('Bid')[0];
+  first.status = 'won';
+  first.realPlayer.name = 'Jugador obtenido';
+  const result = await matchdaySummary(f.em, tournament, 1);
+  assert.deepEqual(result.ranking, [{ name: 'P1', rank: 1, points: 15, movement: 1 }, { name: 'P2', rank: 2, points: 5, movement: -1 }]);
+  assert.deepEqual(result.winners, [{ player: 'Jugador obtenido', winner: 'P1' }]);
+  assert.equal(JSON.stringify(result).includes('private'), false);
+  assert.equal(JSON.stringify(result).includes('offeredAmount'), false);
+});
+
 for (const [label, option] of [['missing historical lineup', { failScore: true }], ['insufficient market pool', { insufficientPlayers: true }]]) {
   test(`failure from ${label} rolls back all economic effects and the completion marker`, async () => {
     const f = fixture(option);
@@ -375,3 +537,41 @@ for (const [label, option] of [['missing historical lineup', { failScore: true }
     assert.ok(f.tables.get('Bid').every(b => b.status === 'active'));
   });
 }
+
+test('a recovered postponed match pays only the missing prize difference, once, and never charges anyone', async () => {
+  const f = fixture();
+  const tournament = f.participants[0].tournament;
+  for (const extra of [5, 6]) {
+    const player = f.em.create(classes.RealPlayer, { id: 100 + extra, active: true, realTeam: 1 });
+    const p = f.em.create(classes.Participant, { id: extra, tournament, bankBudget: 20e6, availableMoney: 20e6, reservedMoney: 0 });
+    f.em.create(classes.ParticipantSquad, { id: extra, participant: p, formation: '4-4-2', startingRealPlayersIds: [player.id], substitutesRealPlayersIds: [], acquisitionDate: time });
+    f.participants.push(p);
+  }
+  await commitLeagueClosure(f.em, 1); // everybody tied: rank 1, 1M each
+  const members = f.participants.filter(p => id(p.tournament) === id(tournament));
+  const before = new Map(members.map(p => [p.id, p.bankBudget]));
+  const scores = new Map([[1, 20], [2, 15], [5, 12], [6, 5]]);
+  for (const row of f.tables.get('ParticipantMatchdayPoints')) if (scores.has(id(row.participant))) row.matchdayPoints = scores.get(id(row.participant));
+  const result = await adjustMatchdayRewards(f.em, f.date.league, f.date, 'match-77');
+  assert.deepEqual(result, { bonuses: 1, amount: 5e5 });
+  assert.equal(members.find(p => p.id === 6).bankBudget, before.get(6) + 5e5, 'rank 4 now due 1.5M');
+  assert.ok(members.filter(p => p.id !== 6).every(p => p.bankBudget === before.get(p.id)), 'nobody is charged back');
+  assert.deepEqual(await adjustMatchdayRewards(f.em, f.date.league, f.date, 'match-77'), { bonuses: 0, amount: 0 });
+});
+
+test('dates that closed before the first tournament started are marked skipped without jobs, API calls or markets', async () => {
+  const f = schedulerFixture(); f.addMatch({ startDateTime: hoursAfter(new Date(), -30), finishedAt: hoursAfter(new Date(), -28) });
+  for (const tournament of f.tables.get('Tournament')) tournament.initialDrawCompletedAt = hoursAfter(new Date(), -1);
+  await scheduler.seedMatchdayJobs();
+  assert.ok(f.date.closureCompletedAt instanceof Date);
+  assert.equal(f.date.closureSummary.skipped, 'before_first_tournament');
+  assert.equal(f.tables.get('MatchdayAutomationJob').length, 0);
+  assert.deepEqual(f.apiEvents, []);
+});
+test('a date still closing after the first tournament started keeps its normal closure job', async () => {
+  const f = schedulerFixture(); f.addMatch({ startDateTime: hoursAfter(new Date(), -2), status: 'in_progress', finishedAt: null });
+  for (const tournament of f.tables.get('Tournament')) tournament.initialDrawCompletedAt = hoursAfter(new Date(), -1);
+  await scheduler.seedMatchdayJobs();
+  assert.equal(f.date.closureCompletedAt ?? null, null);
+  assert.equal(f.tables.get('MatchdayAutomationJob').filter(j => j.step === 'matchday_closure').length, 1);
+});

@@ -1,3 +1,4 @@
+import { PLAYING_DRAW_STATES } from '../../../shared/domain-enums.js';
 import { EntityManager } from '@mikro-orm/core';
 import { League } from '../../League/league.entity.js';
 import { Matchday } from '../../Matchday/matchday.entity.js';
@@ -16,7 +17,7 @@ const frozen = (lineup: MatchdayLineup): FrozenLineup => ({
 
 /** Rebuild the whole date from frozen lineups, also when a single postponed match is corrected. */
 export async function recalculateMatchdayPoints(em: EntityManager, league: League, matchday: Matchday) {
-  const participants = (await em.find(Participant, { tournament: { league, initialDrawState: { $ne: 'waiting' } } }, { orderBy: { id: 'asc' } }))
+  const participants = (await em.find(Participant, { tournament: { league, initialDrawState: { $in: [...PLAYING_DRAW_STATES] } } }, { orderBy: { id: 'asc' } }))
     .filter(p => !p.retiredAt || new Date(p.retiredAt).getTime() > new Date(matchday.startDate).getTime());
   const participantIds = participants.map((participant) => participant.id!);
   if (!participantIds.length) return { processedParticipants: 0, upsertedBreakdowns: 0 };

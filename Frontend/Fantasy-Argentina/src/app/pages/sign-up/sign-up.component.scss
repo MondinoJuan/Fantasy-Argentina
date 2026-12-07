@@ -7,7 +7,7 @@
 
 .auth-card {
   width: min(32rem, 100%);
-  background: linear-gradient(170deg, rgba(13, 37, 55, 0.95), rgba(11, 33, 50, 0.94));
+  background: linear-gradient(170deg, var(--card), var(--card-2));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
@@ -19,8 +19,8 @@ h1 { margin: 0; }
 form { display: grid; gap: 0.68rem; }
 label { display: grid; gap: 0.32rem; font-weight: 600; }
 input {
-  border: 1px solid rgba(80, 137, 167, 0.4);
-  background: rgba(6, 22, 36, 0.88);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
   border-radius: 10px;
   color: var(--text-1);
   padding: 0.72rem 0.8rem;
@@ -28,14 +28,14 @@ input {
 input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(23, 207, 209, 0.2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 button {
   margin-top: 0.55rem;
   border: 0;
   border-radius: 10px;
-  background: linear-gradient(120deg, var(--accent-2), var(--accent));
-  color: #002027;
+  background: linear-gradient(120deg, var(--fill-1), var(--fill-2));
+  color: var(--on-accent);
   font-weight: 800;
   padding: 0.78rem;
   cursor: pointer;

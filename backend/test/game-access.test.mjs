@@ -13,6 +13,15 @@ const bob = { id: 2, type: 'USER' };
 const outsider = { id: 3, type: 'USER' };
 const admin = { id: 4, type: 'SUPERADMIN' };
 
+test('organizer can change registration and delete their tournament; members cannot', async () => {
+  const store = { get: async () => ({ id: 100, creatorUserId: alice.id }) };
+  const settings = { registrationOpen: false, participantLimit: 8, creatorUserId: 999 };
+  const result = await authorizeGameRequest(store, alice, 'PATCH', '/tournaments/100/organizer', settings);
+  assert.deepEqual(result, { registrationOpen: false, participantLimit: 8 });
+  assert.deepEqual(await authorizeGameRequest(store, alice, 'DELETE', '/tournaments/100'), {});
+  await assert.rejects(authorizeGameRequest(store, bob, 'DELETE', '/tournaments/100'), { status: 403 });
+});
+
 test('tournament collection filters intersect authorization instead of replacing it, without altering sports catalogs', () => {
   assert.deepEqual(readScope(alice, 'bids', '100'), { $and: [readScope(alice, 'bids'), { tournament: 100 }] });
   assert.deepEqual(readScope(alice, 'participant-squads', 100), { $and: [readScope(alice, 'participant-squads'), { participant: { tournament: 100 } }] });
@@ -95,7 +104,8 @@ test('bid responses contain own amount, but no rival amount or nested secrets', 
   const rival = publicBid(bid, bob);
   assert.equal('offeredAmount' in rival, false);
   assert.equal('bidDate' in rival, false);
-  assert.deepEqual(rival.participant, { id: 11 });
+  assert.equal('participant' in rival, false, 'rivals cannot see who bid');
+  assert.deepEqual(publicBid(bid, alice).participant, { id: 11 });
   assert.equal(publicBid(bid, admin).offeredAmount, 10);
 });
 
@@ -151,10 +161,10 @@ test('members can read their tournament; outsiders and malformed IDs are rejecte
 });
 
 test('collection filters limit private records to memberships or negotiation parties', () => {
-  assert.deepEqual(readScope(alice, 'tournaments'), { participants: { user: 1, retiredAt: null } });
+  assert.deepEqual(readScope(alice, 'tournaments'), { participants: { user: 1 } });
   assert.deepEqual(readScope(alice, 'negotiations'), { $or: [{ buyerParticipant: { user: 1 } }, { sellerParticipant: { user: 1 } }] });
   assert.deepEqual(readScope(admin, 'bids'), {});
-  assert.deepEqual(readScope(alice, 'matchday-lineups'), { participant: { tournament: { participants: { user: 1, retiredAt: null } } } });
+  assert.deepEqual(readScope(alice, 'matchday-lineups'), { participant: { tournament: { participants: { user: 1 } } } });
 });
 
 test('only the owner can quick-sell or rearrange an existing squad', async () => {

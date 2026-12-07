@@ -8,6 +8,8 @@ aliases.set(new URL('../src/Entities/RealTeamLeagueParticipation/realTeamLeagueP
 const { startTournament } = await import(moduleUrl(new URL('../src/shared/services/tournamentStart.service.ts', import.meta.url), aliases));
 const { setupParticipantAfterJoin } = await import(moduleUrl(new URL('../src/Entities/Tournament/tournament-participation.service.ts', import.meta.url), aliases));
 const { gameTransaction } = await import(moduleUrl(new URL('../src/shared/services/gameEconomy.service.ts', import.meta.url), aliases));
+const { selectMarketPlayers } = await import(moduleUrl(new URL('../src/shared/services/marketPlayers.service.ts', import.meta.url), aliases));
+const { manageTournament, handOverTournament, assertRegistrationOpen } = await import(moduleUrl(new URL('../src/shared/services/tournamentManagement.service.ts', import.meta.url), aliases));
 const actor = id => ({ id, type: 'USER' });
 function lobby() {
   const db = gameStore();
@@ -20,8 +22,7 @@ function lobby() {
   for (const [position, count] of Object.entries({ forward: 18, midfielder: 28, defender: 28, goalkeeper: 16 })) {
     for (let i = 0; i < count; i++) {
       const player = db.add('RealPlayer', { id: ++id, active: true, position, realTeam: 1 });
-      db.add('PlayerPerformance', { realPlayer: player, league: db.league, pointsObtained: 5 + i % 5 * .5 });
-      db.add('PlayerPerformance', { realPlayer: player, league: db.league, pointsObtained: 7 - i % 5 * .5 });
+      db.add('RealPlayerLeagueValue', { realPlayer: player, league: db.league, translatedValue: 6e6 });
     }
   }
   return db;
@@ -30,11 +31,48 @@ const squadIds = db => db.tables.get('ParticipantSquad').flatMap(s => s.starting
 const marketIds = db => db.tables.get('MatchdayMarket').flatMap(m => m.dependantPlayerIds)
   .map(id => db.tables.get('DependantPlayer').find(d => d.id === id).realPlayer.id);
 
+test('market draw weights unseen players first, then price and fewer previous appearances', async () => {
+  const db = gameStore();
+  const candidates = [10, 11, 12, 1, 2].map(id => db.tables.get('RealPlayer').find(player => player.id === id));
+  const existing = db.tables.get('DependantPlayer').find(player => player.id === 10);
+  existing.marketAppearances = 0;
+  for (const [id, count, price] of [[1, 1, 4e6], [2, 3, 4e6], [12, 1, 5e5]]) {
+    const dependant = db.tables.get('DependantPlayer').find(row => row.realPlayer.id === id)
+      ?? db.add('DependantPlayer', { tournament: db.tournament, realPlayer: id });
+    dependant.marketAppearances = count;
+    db.tables.get('RealPlayerLeagueValue').find(row => row.realPlayer.id === id).translatedValue = price;
+  }
+  const originalRandom = Math.random;
+  Math.random = () => 0.5;
+  try {
+    const result = await selectMarketPlayers(db.em, db.tournament, candidates, 5);
+    assert.deepEqual(result.map(row => row.realPlayer.id), [11, 1, 10, 12, 2]);
+    assert.equal(existing.marketAppearances, 2);
+  } finally {
+    Math.random = originalRandom;
+  }
+});
+
 test('joining the lobby assigns no players and publishes no market', async () => {
   const db = lobby();
   for (const p of db.members) await setupParticipantAfterJoin(db.tournament, p, db.em);
   assert.equal(db.tables.get('ParticipantSquad').length, 0);
   assert.equal(db.tables.get('MatchdayMarket').length, 0);
+});
+
+test('organizer controls enforce capacity, opening date and delegation', async () => {
+  const db = lobby();
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  await assert.rejects(manageTournament(db.em, 1, { participantLimit: 2 }, actor(1)), /número de participantes/);
+  await manageTournament(db.em, 1, { participantLimit: 3, startAllowedAt: future }, actor(1));
+  await assert.rejects(assertRegistrationOpen(db.em, db.tournament), /alcanzó su cupo/);
+  await assert.rejects(startTournament(db.em, 1, actor(1)), /fecha de inicio/);
+  await handOverTournament(db.em, 1, 2, actor(1));
+  await assert.rejects(manageTournament(db.em, 1, { registrationOpen: false }, actor(1)), /organizador/);
+  await manageTournament(db.em, 1, { registrationOpen: false, startAllowedAt: null }, actor(2));
+  await assert.rejects(assertRegistrationOpen(db.em, db.tournament), /está cerrada/);
+  await startTournament(db.em, 1, actor(2));
+  assert.equal(db.tournament.initialDrawState, 'completed');
 });
 test('only the creator starts; one atomic draw assigns eleven each and then 3 market players each', async () => {
   const db = lobby();
@@ -48,8 +86,8 @@ test('only the creator starts; one atomic draw assigns eleven each and then 3 ma
   assert.equal(marketIds(db).length, 9);
   assert.ok(marketIds(db).every(id => !squadIds(db).includes(id)));
   assert.ok(db.tables.get('ParticipantSquad').every(s => s.startingRealPlayersIds.length === 11 && s.substitutesRealPlayersIds.length === 0));
-  assert.deepEqual(Object.values(result.summary.averages), [6, 6, 6]);
-  assert.equal(result.summary.criterion, 'stored_rating_mean');
+  assert.deepEqual(Object.values(result.summary.averages), [6e6, 6e6, 6e6]);
+  assert.equal(result.summary.criterion, 'league_price_mean');
   const before = JSON.stringify([squadIds(db), marketIds(db)]);
   assert.equal((await startTournament(db.em, 1, actor(1))).alreadyStarted, true);
   assert.equal(JSON.stringify([squadIds(db), marketIds(db)]), before);
@@ -60,12 +98,60 @@ test('concurrent start requests draw once', async () => {
   assert.equal(results.filter(r => !r.alreadyStarted).length, 1);
   assert.equal(squadIds(db).length, 33); assert.equal(marketIds(db).length, 9);
 });
+
+test('start and late entry publish in the earliest date with a live bid deadline, even with an older round still pending', async () => {
+  const db = lobby();
+  const now = Date.now();
+  db.date.matchdayNumber = 9;
+  db.date.startDate = new Date(now + 24 * 3_600_000);
+  db.date.autoUpdateAt = new Date(now + 30 * 3_600_000);
+  db.add('Matchday', { id: 20, league: db.league, season: '2025', matchdayNumber: 1,
+    status: 'postponed', startDate: new Date(now - 48 * 3_600_000), autoUpdateAt: new Date(now - 24 * 3_600_000) });
+  db.add('Matchday', { id: 21, league: db.league, season: '2026-knockout', matchdayNumber: 1,
+    status: 'scheduled', startDate: new Date(now + 96 * 3_600_000), autoUpdateAt: new Date(now + 102 * 3_600_000) });
+  const findOne = db.em.findOne;
+  db.em.findOne = async function (cls, query, options) {
+    if (cls.name === 'Matchday' && options?.orderBy?.matchdayNumber === 'asc') {
+      return (await this.find(cls, query)).sort((left, right) => left.matchdayNumber - right.matchdayNumber)[0];
+    }
+    return findOne.call(this, cls, query, options);
+  };
+
+  await startTournament(db.em, 1, actor(1));
+  await gameTransaction(db.em, 1, 'participant_join', async tx => {
+    const late = db.add('Participant', { id: 4, tournament: db.tournament, user: 4, bankBudget: 20e6, reservedMoney: 0, availableMoney: 20e6 });
+    await setupParticipantAfterJoin(db.tournament, late, tx);
+  });
+  assert.deepEqual(db.tables.get('MatchdayMarket').map(market => market.matchday.id), [db.date.id, db.date.id]);
+});
+
+test('publication uses the league season and computes the deadline from its matches when automation has not run', async () => {
+  const db = lobby();
+  const now = Date.now();
+  db.add('UltSeason', { idEnApi: 2026, league: db.league });
+  db.date.season = '2025';
+  db.date.startDate = new Date(now - 3_600_000);
+  db.date.autoUpdateAt = new Date(now + 3_600_000);
+  const current = db.add('Matchday', { league: db.league, season: '2026-knockout', matchdayNumber: 1,
+    status: 'scheduled', startDate: new Date(now + 3_600_000), autoUpdateAt: null });
+  db.add('GameMatch', { matchday: current, status: 'scheduled', startDateTime: current.startDate });
+  await startTournament(db.em, 1, actor(1));
+  assert.equal(db.tables.get('MatchdayMarket')[0].matchday.id, current.id);
+});
+
+test('without a date open for bids the tournament starts with squads and leaves the market to the next closure', async () => {
+  const db = lobby();
+  db.date.autoUpdateAt = new Date(Date.now() - 3_600_000);
+  await startTournament(db.em, 1, actor(1));
+  assert.equal(db.tournament.initialDrawState, 'completed');
+  assert.ok(squadIds(db).length > 0);
+  assert.deepEqual(db.tables.get('MatchdayMarket'), []);
+});
 test('insufficient ratings or failed persistence roll back squads, market and start marker', async () => {
-  for (const failure of ['ratings', 'flush', 'capacity', 'calendar']) {
+  for (const failure of ['ratings', 'flush', 'capacity']) {
     const db = lobby();
-    if (failure === 'ratings') db.tables.get('PlayerPerformance').splice(0);
+    if (failure === 'ratings') db.tables.get('RealPlayerLeagueValue').splice(0);
     else if (failure === 'capacity') db.tables.get('RealPlayer').splice(41);
-    else if (failure === 'calendar') { db.date.closureCompletedAt = new Date(); db.date.status = 'completed'; }
     else db.failNextFlush = true;
     await assert.rejects(startTournament(db.em, 1, actor(1)));
     assert.equal(db.tournament.initialDrawState, 'waiting');
@@ -76,8 +162,8 @@ test('insufficient ratings or failed persistence roll back squads, market and st
 test('a late entrant receives eleven free players and adds three to the market without redrawing anybody', async () => {
   const db = lobby(); await startTournament(db.em, 1, actor(1));
   const before = [...squadIds(db)], published = [...marketIds(db)];
-  // Late entries do not depend on having ratings for remaining free players.
-  db.tables.get('PlayerPerformance').splice(0);
+  // Late entries do not depend on prices for the remaining free players.
+  db.tables.get('RealPlayerLeagueValue').splice(0);
   let late;
   await gameTransaction(db.em, 1, 'participant_join', async tx => {
     late = db.add('Participant', { id: 4, tournament: db.tournament, user: 4, bankBudget: 20e6, reservedMoney: 0, availableMoney: 20e6 });

@@ -8,6 +8,8 @@ import { Tournament } from '../Tournament/tournament.entity.js';
 import { orm } from '../../shared/db/orm.js';
 import { setupParticipantAfterJoin } from '../Tournament/tournament-participation.service.js';
 import { readScope, publicParticipant } from '../../shared/security/game-access.js';
+import { assertRegistrationOpen } from '../../shared/services/tournamentManagement.service.js';
+import { broadcastDraft } from '../../shared/services/draft.service.js';
 
 const em = orm.em;
 
@@ -98,6 +100,7 @@ async function leaveTournament(req: Request, res: Response) {
     }
 
     const result = await retireParticipant(orm.em.fork(), tournamentId, userId, req.authUser!);
+    void broadcastDraft(tournamentId); // draft lobby/board: the participant leaves the list or their turns are skipped
 
     res.status(200).json({
       message: result.tournamentDeleted
@@ -111,6 +114,7 @@ async function leaveTournament(req: Request, res: Response) {
       res.status(404).json({ message });
       return;
     }
+    if (error instanceof GameRuleError) return gameError(res, error);
     res.status(500).json({ message });
   }
 }
@@ -122,10 +126,12 @@ async function joinByTournamentCode(req: Request, res: Response) {
     const tournament = await orm.em.fork().findOneOrFail(Tournament, { publicCode: String(req.body.tournamentCode ?? '').trim() });
     const data = await gameTransaction(orm.em.fork(), tournament.id!, 'participant_join', async (tx, game) => {
       const existing = await tx.findOne(Participant, { user: Number(req.body.userId), tournament: game }); if (existing?.retiredAt) throw new GameRuleError('Ya te retiraste de este torneo. No se permite repetir el sorteo inicial.', 409); if (existing) return existing;
+      await assertRegistrationOpen(tx, game);
       const p = tx.create(Participant, { user: Number(req.body.userId), tournament: game, bankBudget: money(game.initialBudget), reservedMoney: 0,
         availableMoney: game.initialBudget, totalScore: 0, joinDate: new Date(), createdAt: new Date(), updatedAt: new Date() });
       await setupParticipantAfterJoin(game, p, tx); await tx.flush(); await recordInitialBudget(tx, p); return p;
     });
+    void broadcastDraft(tournament.id!);
     res.status(201).json({ message: 'participant joined by tournament code', data });
   } catch (error) { gameError(res, error); }
 }
@@ -159,4 +165,17 @@ async function quickSellRealPlayer(req: Request, res: Response) {
   catch (error) { gameError(res, error); }
 }
 
-export { sanitizeParticipantInput, findAll, findOne, add, update, remove, joinByTournamentCode, spendMoney, transferMoney, quickSellRealPlayer, leaveTournament };
+/** Visual only: removes a tournament the user retired from from their own list. Nothing else changes. */
+async function hideRetiredTournament(req: Request, res: Response) {
+  try {
+    const em = orm.em.fork();
+    const participant = await em.findOneOrFail(Participant, { id: parseId(req.params.id) }, { populate: ['user', 'tournament'] });
+    if (req.authUser!.type !== 'SUPERADMIN' && entityId(participant.user) !== req.authUser!.id) throw new GameRuleError('No tenés permiso para esta operación', 403);
+    if (!participant.retiredAt) throw new GameRuleError('Solo podés quitar de tu lista los torneos de los que te retiraste.');
+    participant.hiddenAt ??= new Date();
+    await em.flush();
+    res.status(200).json({ message: 'tournament hidden from your list', data: publicParticipant(participant, req.authUser!) });
+  } catch (error) { gameError(res, error); }
+}
+
+export { sanitizeParticipantInput, findAll, findOne, add, update, remove, joinByTournamentCode, spendMoney, transferMoney, quickSellRealPlayer, leaveTournament, hideRetiredTournament };

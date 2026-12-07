@@ -4,7 +4,7 @@
 
 .spinner {
   display: inline-block;
-  border: 4px solid rgba(147, 178, 201, 0.25);
+  border: 4px solid var(--border-strong);
   border-top-color: var(--accent);
   border-right-color: var(--accent-2);
   border-radius: 50%;

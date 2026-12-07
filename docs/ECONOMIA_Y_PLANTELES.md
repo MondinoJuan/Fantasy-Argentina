@@ -31,7 +31,7 @@ Todas las operaciones normales de dinero y propiedad toman bloqueos en el mismo 
 
 El servidor verifica usuario, participante, torneo, liga de la fecha, publicación del jugador, propiedad, espacio disponible, precio mínimo y vencimiento. El mínimo es el mayor entre el mínimo del mercado y la cotización traducida redondeada hacia arriba. El cliente no decide la identidad, un resultado ganador o la prioridad temporal.
 
-Crear reserva el importe. Editar ajusta únicamente la diferencia. Cancelar —mediante DELETE o monto cero— conserva el registro y libera exactamente la reserva, una sola vez. Una puja ganadora consume la reserva y el banco; las perdedoras la liberan. No se modifican pujas de mercados ya cerrados. La primera oferta válida fija `bidDate`; `lastModifiedAt` registra sus cambios. Reactivar una cancelada inicia una nueva prioridad temporal.
+Crear reserva el importe. Editar ajusta únicamente la diferencia. Cancelar —mediante DELETE o monto cero— conserva el registro y libera exactamente la reserva, una sola vez. Una puja ganadora consume la reserva y el banco; las perdedoras la liberan. No se modifican pujas de mercados ya cerrados. Cada importe nuevo fija `bidDate` (la prioridad corresponde al importe vigente); guardar el mismo importe no la cambia. `lastModifiedAt` registra los cambios. Reactivar una cancelada también inicia una nueva prioridad temporal.
 
 ### Negociaciones
 

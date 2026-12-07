@@ -5,6 +5,35 @@ import { orm } from '../../shared/db/orm.js';
 import { USER_TYPES, isEnumValue } from '../../shared/domain-enums.js';
 import { hashPassword, isPasswordHashed } from '../../shared/security/password.js';
 import { AccessError, profileUpdate } from '../../shared/security/game-access.js';
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+const MAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Server-side validation; `partial` only checks the fields present (profile edits). */
+function validateUserInput(input: Record<string, any>, partial: boolean): string | null {
+  if (!partial || input.username !== undefined) {
+    if (typeof input.username !== 'string' || input.username.trim().length < 3 || input.username.trim().length > 50) return 'El usuario debe tener entre 3 y 50 caracteres.';
+    input.username = input.username.trim();
+  }
+  if (!partial || input.mail !== undefined) {
+    if (typeof input.mail !== 'string' || input.mail.length > 254 || !MAIL_PATTERN.test(input.mail)) return 'Ingresá un email válido.';
+  }
+  if (!partial || input.password !== undefined) {
+    if (typeof input.password !== 'string' || input.password.length < 4 || input.password.length > 200) return 'La contraseña debe tener entre 4 y 200 caracteres.';
+  }
+  return null;
+}
+
+function isDuplicateMail(error: any) {
+  return error?.code === 'ER_DUP_ENTRY' || error?.name === 'UniqueConstraintViolationException';
+}
+
+/** Constant-time comparison: the response time does not reveal how many characters matched. */
+function sameSecret(provided: string, expected: string) {
+  const a = createHash('sha256').update(provided).digest();
+  const b = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(a, b);
+}
 
 const em = orm.em;
 
@@ -14,6 +43,7 @@ function parseId(idParam: string | string[] | undefined) {
 }
 
 function sanitizeUserInput(req: Request, res: Response, next: NextFunction) {
+  if (!req.body || typeof req.body !== 'object') return res.status(400).json({ message: 'Enviá los datos en formato JSON.' });
   const normalizedMail = typeof req.body.mail === 'string' ? req.body.mail.trim().toLowerCase() : req.body.mail;
   req.body.sanitizeUserInput = {
         username: req.body.username,
@@ -38,7 +68,7 @@ function resolveUserTypeForCreation(rawType: unknown, rawSuperadminCode: unknown
   const validSuperadminCode = configuredSuperadminCode !== undefined
     && configuredSuperadminCode.length > 0
     && providedCode.length > 0
-    && providedCode === configuredSuperadminCode;
+    && sameSecret(providedCode, configuredSuperadminCode);
 
   if (validSuperadminCode) {
     return 'SUPERADMIN' as const;
@@ -91,6 +121,8 @@ async function add(req: Request, res: Response) {
       type: resolveUserTypeForCreation(req.body.sanitizeUserInput.type, req.body.sanitizeUserInput.superadminCode),
     };
     delete (userInput as any).superadminCode;
+    const invalid = validateUserInput(userInput, false);
+    if (invalid) return res.status(400).json({ message: invalid });
 
     if (typeof userInput.password === 'string' && !isPasswordHashed(userInput.password)) {
       userInput.password = hashPassword(userInput.password);
@@ -100,6 +132,7 @@ async function add(req: Request, res: Response) {
     await em.flush();
     res.status(201).json({ message: 'user created', data: sanitizeUserOutput(item) });
   } catch (error: any) {
+    if (isDuplicateMail(error)) return res.status(409).json({ message: 'Ya existe una cuenta con ese email.' });
     res.status(500).json({ message: error.message });
   }
 }
@@ -120,6 +153,8 @@ async function update(req: Request, res: Response) {
     if (userInput.type !== undefined && !isEnumValue(USER_TYPES, userInput.type)) {
       return res.status(400).json({ message: 'Invalid user type' });
     }
+    const invalid = validateUserInput(userInput, true);
+    if (invalid) return res.status(400).json({ message: invalid });
 
     if (typeof userInput.password === 'string' && !isPasswordHashed(userInput.password)) {
       userInput.password = hashPassword(userInput.password);
@@ -130,6 +165,7 @@ async function update(req: Request, res: Response) {
     res.status(200).json({ message: 'user updated', data: sanitizeUserOutput(itemToUpdate) });
   } catch (error: any) {
     if (error instanceof AccessError) return res.status(error.status).json({ message: error.message });
+    if (isDuplicateMail(error)) return res.status(409).json({ message: 'Ya existe una cuenta con ese email.' });
     res.status(500).json({ message: error.message });
   }
 }

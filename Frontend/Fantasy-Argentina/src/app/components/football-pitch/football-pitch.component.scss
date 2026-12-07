@@ -10,8 +10,8 @@
   font-weight: 700;
 
   select {
-    border: 1px solid rgba(80, 137, 167, 0.4);
-    background: rgba(6, 22, 36, 0.88);
+    border: 1px solid var(--border);
+    background: var(--input-bg);
     border-radius: 8px;
     color: var(--text-1);
     padding: 0.35rem 0.55rem;
@@ -21,8 +21,8 @@
 .save-btn {
   border: 0;
   border-radius: 8px;
-  background: linear-gradient(120deg, var(--accent-2), var(--accent));
-  color: #002027;
+  background: linear-gradient(120deg, var(--fill-1), var(--fill-2));
+  color: var(--on-accent);
   font-weight: 800;
   padding: 0.45rem 0.75rem;
 }
@@ -72,17 +72,17 @@
 
   &.invalid-slot {
     outline: 2px solid var(--danger);
-    background: rgba(255, 106, 132, 0.16);
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
   }
 }
 
-.slot-pos { font-size: 0.5rem; font-weight: 800; color: #e8f7ff; margin-bottom: 2px; }
+.slot-pos { font-size: 0.5rem; font-weight: 800; color: var(--pitch-chip-text); margin-bottom: 2px; }
 
 .pitch-card {
   width: 100%;
   border-radius: 8px;
-  border: 1px solid rgba(74, 129, 158, 0.4);
-  background: rgba(11, 33, 50, 0.95);
+  border: 1px solid var(--border);
+  background: var(--pitch-chip-bg);
   text-align: center;
   padding: 5px 6px;
   color: var(--text-1);
@@ -99,17 +99,17 @@
   min-height: 36px;
   display: grid;
   place-items: center;
-  border: 1px dashed rgba(147, 178, 201, 0.5);
+  border: 1px dashed var(--border-strong);
   border-radius: 5px;
   font-size: 0.6rem;
   color: var(--text-2);
-  background: rgba(6, 22, 36, 0.55);
+  background: var(--input-bg);
 }
 
 .subs-wrapper {
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(7, 24, 38, 0.9);
+  background: var(--input-bg);
   padding: 0.8rem;
 
   h3 { margin: 0 0 0.55rem; }
@@ -121,13 +121,13 @@
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
   gap: 0.55rem;
   padding: 0.5rem;
-  border: 1px dashed rgba(147, 178, 201, 0.5);
+  border: 1px dashed var(--border-strong);
   border-radius: 8px;
-  background: rgba(6, 22, 36, 0.55);
+  background: var(--input-bg);
 
   &.cdk-drop-list-receiving {
     border-color: var(--accent);
-    background: rgba(23, 207, 209, 0.1);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 }
 
@@ -136,11 +136,11 @@
 
 .ui-switch {
   appearance: none; -webkit-appearance: none; width: 3rem; height: 1.65rem; min-width: 3rem; border-radius: 999px;
-  border: 1px solid rgba(90, 132, 162, 0.75);
-  background: linear-gradient(180deg, rgba(28,53,73,.95), rgba(16,36,53,.95)); position: relative; cursor: pointer;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, var(--surface-3), var(--surface-2)); position: relative; cursor: pointer;
 }
-.ui-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 1.22rem; height: 1.22rem; border-radius: 50%; background: linear-gradient(180deg,#f7fbff,#c8d8e6); transition: transform .2s ease; }
-.ui-switch:checked { background: linear-gradient(125deg, var(--accent-2), var(--accent)); border-color: rgba(23,207,209,.95); }
+.ui-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 1.22rem; height: 1.22rem; border-radius: 50%; background: linear-gradient(180deg, var(--knob-1), var(--knob-2)); transition: transform .2s ease; }
+.ui-switch:checked { background: linear-gradient(125deg, var(--fill-1), var(--fill-2)); border-color: color-mix(in srgb, var(--accent) 95%, transparent); }
 .ui-switch:checked::after { transform: translateX(1.26rem); }
 .ui-switch--sm { width: 2.4rem; min-width: 2.4rem; height: 1.3rem; }
 .ui-switch--sm::after { width: .94rem; height: .94rem; }

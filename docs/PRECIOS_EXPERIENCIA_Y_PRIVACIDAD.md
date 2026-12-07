@@ -2,7 +2,7 @@
 
 ## Sorteo y precios
 
-El sorteo inicial fue corregido con la aclaración posterior: el creador arranca desde una sala de espera y el reparto conjunto busca promedios parecidos de las notas deportivas locales, sin usar precios. Los ingresos tardíos reciben once aleatorios libres. Los puestos de cancha solo completan la formación 4-4-2. Ver `SORTEO_Y_SALA_DE_ESPERA.md` y la migración 07.
+El sorteo inicial fue corregido con la aclaración posterior: el creador arranca desde una sala de espera y el reparto conjunto busca promedios parecidos de la cotización de los jugadores en la liga. Los ingresos tardíos reciben once aleatorios libres. Los puestos de cancha solo completan la formación 4-4-2. Ver `SORTEO_Y_SALA_DE_ESPERA.md` y la migración 07.
 
 La cotización deportiva sigue compartida por liga. Crear otro torneo inicializa únicamente cotizaciones faltantes, antes del sorteo. Los precios de cláusula y sus aumentos siguen siendo independientes por torneo y se conservan en las transferencias.
 
@@ -25,7 +25,7 @@ Los premios por empate ya estaban corregidos: misma puntuación, misma posición
 
 Abandonar ahora registra `retiredAt`: libera jugadores y reservas, cancela ofertas y conserva participante, planteles, pujas, movimientos y puntos históricos. No se permite volver a ingresar al mismo torneo para repetir el sorteo. Los retirados no reciben nuevos premios ni incrementan la población del mercado; sus fechas anteriores siguen recalculándose con alineaciones históricas. En modo por partido, no suman partidos iniciados después de retirarse. La cuenta con historial no se elimina físicamente mediante el CRUD; una eventual anonimización requiere un flujo específico.
 
-La sala de espera y el permiso del creador para arrancar se implementaron con la aclaración posterior del usuario; ver `SORTEO_Y_SALA_DE_ESPERA.md`. Un calendario de inscripción, otros permisos de organizador y resúmenes sociales compartibles siguen como ampliaciones.
+La sala de espera y el arranque se describen en `SORTEO_Y_SALA_DE_ESPERA.md`. Con la migración 08, el organizador controla cupo, inscripción, fecha mínima de arranque y delegación. El resumen compartible de una fecha cerrada muestra posiciones, fichajes y adjudicaciones. El enlace requiere pertenecer al torneo y el texto se puede copiar para compartirlo fuera de la aplicación.
 
 ## Privacidad y desarrollo
 
@@ -37,4 +37,4 @@ El frontend de desarrollo usa `/api` con el proxy a `localhost:3000`; producció
 
 Aplicar primero las migraciones anteriores, incluida la comprobación previa de economía. Las nuevas son `20261017_05_price_evolution.sql` y `20261017_06_retired_participants.sql`. Reiniciar después el backend. Los archivos están preparados; no se aplicaron a una base de datos desde esta sesión.
 
-Las pruebas cubren: fórmula y límites, orden deportivo, correcciones e idempotencia, selección equilibrada por notas, filtros privados, conservación de historial al retirarse, puntuación tras retiro, movimientos sin arrastrar y accesibilidad de diálogos, además de las regresiones anteriores. La persistencia se simula; falta verificar migraciones y concurrencia contra MySQL real. El build Angular de desarrollo está verificado; el backend completo continúa con los problemas de resolución de tipos documentados previamente.
+Las pruebas cubren: fórmula y límites, orden deportivo, correcciones e idempotencia, selección equilibrada por cotización, filtros privados, conservación de historial al retirarse, puntuación tras retiro, movimientos sin arrastrar y accesibilidad de diálogos, además de las regresiones anteriores. La persistencia se simula; falta verificar migraciones y concurrencia contra MySQL real. El build Angular de desarrollo está verificado; el backend completo continúa con los problemas de resolución de tipos documentados previamente.

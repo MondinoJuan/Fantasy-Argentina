@@ -1,6 +1,5 @@
 import { drawInitialSquads } from '../../shared/domain/initial-draw.js';
 import { GameRuleError } from '../../shared/domain/game-rules.js';
-import { PlayerPerformance } from '../PlayerPerformance/playerPerformance.entity.js';
 import { PlayerOwnership } from '../PlayerOwnership/playerOwnership.entity.js';
 import { EntityManager } from '@mikro-orm/core';
 import { MARKET_ORIGINS, PARTICIPANT_FORMATIONS, PLAYER_POSITIONS, SQUAD_ACQUISITION_TYPES, type ParticipantFormation, type PlayerPosition } from '../../shared/domain-enums.js';
@@ -12,6 +11,10 @@ import { ParticipantSquad } from '../ParticipantSquad/participantSquad.entity.js
 import { RealPlayer } from '../RealPlayer/realPlayer.entity.js';
 import { getTeamIdsByLeague } from '../RealTeamLeagueParticipation/realTeamLeagueParticipation.service.js';
 import { Tournament } from './tournament.entity.js';
+import { selectMarketPlayers } from '../../shared/services/marketPlayers.service.js';
+import { getRealPlayerLeagueTranslatedValuesMap } from '../RealPlayerLeagueValue/realPlayerLeagueValue.service.js';
+import { findMatchdayBidDeadlines } from '../../shared/services/matchdayBidDeadline.service.js';
+import { UltSeason } from '../UltSeason/ultSeason.entity.js';
 
 const DEFAULT_FORMATION: ParticipantFormation = PARTICIPANT_FORMATIONS[0];
 
@@ -39,19 +42,23 @@ function getRequiredPlayersByPosition(formation: ParticipantFormation): Record<P
   };
 }
 
-async function getCurrentMatchday(tournament: Tournament, entityManager: EntityManager): Promise<Matchday> {
-  const current = await entityManager.findOne(Matchday, {
+/** Date whose bid deadline is still open; null between seasons or when the last remaining date already closed bids. */
+async function getCurrentMatchday(tournament: Tournament, entityManager: EntityManager): Promise<Matchday | null> {
+  const now = new Date();
+  const latest = await entityManager.findOne(UltSeason, { league: tournament.league });
+  const season = latest && String(latest.idEnApi);
+  const candidates = await entityManager.find(Matchday, {
     league: tournament.league,
     closureCompletedAt: null, status: { $in: ['scheduled', 'upcoming', 'in_progress', 'postponed'] },
-  }, {
-    orderBy: { matchdayNumber: 'asc' },
+    $or: [{ autoUpdateAt: null }, { autoUpdateAt: { $gt: now } }],
+    ...(season ? { season: { $in: [season, `${season}-knockout`] } } : {}),
   });
+  const deadlines = await findMatchdayBidDeadlines(entityManager, candidates);
+  const current = candidates
+    .sort((left, right) => left.startDate.getTime() - right.startDate.getTime() || left.id! - right.id!)
+    .find(date => (deadlines.get(date.id!)?.getTime() ?? 0) > now.getTime());
 
-  if (current) {
-    return current;
-  }
-
-  throw new GameRuleError('No hay una fecha abierta en la liga para publicar el mercado. El inicio o ingreso se revierte.');
+  return current ?? null;
 }
 
 async function getTournamentReservedRealPlayerIds(tournament: Tournament, entityManager: EntityManager): Promise<Set<number>> {
@@ -159,6 +166,9 @@ async function addMarketPlayersForNewParticipant(tournament: Tournament, quantit
   }
 
   const matchday = await getCurrentMatchday(tournament, entityManager);
+  // Without an open date (receso, fin de temporada, fecha en juego) the squad is still assigned;
+  // the next league closure publishes 3 players per active participant for the following date.
+  if (!matchday) return;
   const reservedIds = await getTournamentReservedRealPlayerIds(tournament, entityManager);
   const leagueId = Number((tournament.league as any)?.id ?? tournament.league);
   if (!Number.isFinite(leagueId) || leagueId <= 0) {
@@ -183,13 +193,13 @@ async function addMarketPlayersForNewParticipant(tournament: Tournament, quantit
     throw new GameRuleError('No hay suficientes jugadores libres para completar el mercado');
   }
 
-  const chosenPlayers = pickRandom(candidates, quantity);
-  const dependantIds = await createDependantPlayersForSelection(tournament, chosenPlayers, entityManager);
+  const chosenPlayers = await selectMarketPlayers(entityManager, tournament, candidates, quantity);
+  await entityManager.flush();
 
   entityManager.create(MatchdayMarket, {
     tournament,
     matchday,
-    dependantPlayerIds: dependantIds,
+    dependantPlayerIds: chosenPlayers.map(player => player.id!),
     minimumPrice: 100,
     origin: MARKET_ORIGINS[0],
     creationDate: new Date(),
@@ -199,6 +209,8 @@ async function addMarketPlayersForNewParticipant(tournament: Tournament, quantit
 async function setupParticipantAfterJoin(tournament: Tournament, participant: Participant, entityManager: EntityManager): Promise<void> {
   // Registering in the lobby never assigns a squad or publishes a market.
   if (tournament.initialDrawState === 'waiting') return;
+  // Draft tournaments admit nobody after the start (also enforced by assertRegistrationOpen).
+  if (tournament.mode === 'draft') throw new GameRuleError('Este torneo es un draft: no se admiten participantes después del arranque.');
   if (participant.id && await entityManager.findOne(ParticipantSquad, { participant, acquisitionType: SQUAD_ACQUISITION_TYPES[0] })) return;
   const selectedIds = await assignInitialSquadToParticipant(tournament, participant, entityManager);
   await addMarketPlayersForNewParticipant(tournament, 3, entityManager, selectedIds);
@@ -214,21 +226,17 @@ async function drawTournamentInitialSquads(tournament: Tournament, participants:
   const reserved = await getTournamentReservedRealPlayerIds(tournament, entityManager);
   const available = await entityManager.find(RealPlayer, { active: true, realTeam: { $in: teamIds }, id: { $nin: [...reserved] }, position: { $in: [...PLAYER_POSITIONS] } });
   if (available.length < participants.length * 14) throw new GameRuleError('Faltan jugadores libres para los once titulares y los tres jugadores de mercado por participante');
-  const ratings = await entityManager.find(PlayerPerformance, { league: tournament.league, realPlayer: { $in: available.map(p => p.id!) } });
-  const totals = new Map<number, { sum: number; count: number }>();
-  for (const rating of ratings) {
-    if (!Number.isFinite(rating.pointsObtained)) continue;
-    const id = Number((rating.realPlayer as any)?.id ?? rating.realPlayer);
-    const entry = totals.get(id) ?? { sum: 0, count: 0 };
-    entry.sum += rating.pointsObtained; entry.count++;
-    totals.set(id, entry);
-  }
-  const quality = new Map([...totals].map(([id, data]) => [id, data.sum / data.count]));
+  // Quality = the player's league price. It exists for every player from the start of the season, needs no
+  // provider calls, and evolves smoothly with form, so one isolated great match does not make a weak player the best.
+  const leagueId = Number((tournament.league as any)?.id ?? tournament.league);
+  const prices = await getRealPlayerLeagueTranslatedValuesMap(entityManager, leagueId, available.map(p => p.id!));
+  const quality = new Map<number, number>();
+  for (const [id, price] of prices) if (typeof price === 'number' && Number.isFinite(price) && price > 0) quality.set(id, price);
   const rated = available.filter(p => quality.has(p.id!));
   const required = getRequiredPlayersByPosition(DEFAULT_FORMATION);
   for (const position of PLAYER_POSITIONS) {
     if (rated.filter(p => p.position === position).length < required[position] * participants.length) {
-      throw new GameRuleError('Faltan jugadores con notas deportivas guardadas para completar el sorteo equilibrado. La sala de espera se conserva.');
+      throw new GameRuleError('Faltan jugadores con cotización para completar el sorteo equilibrado. La sala de espera se conserva.');
     }
   }
   const selection = drawInitialSquads(rated as Array<RealPlayer & { id: number }>, participants.map(p => p.id!), quality);
@@ -241,9 +249,9 @@ async function drawTournamentInitialSquads(tournament: Tournament, participants:
   }
   await entityManager.flush();
   await addMarketPlayersForNewParticipant(tournament, participants.length * 3, entityManager);
-  return { criterion: 'stored_rating_mean', participantCount: participants.length, averages,
-    qualityByPlayer: Object.fromEntries([...selection.values()].flat().map(p => [p.id!, { mean: quality.get(p.id!)!, ratings: totals.get(p.id!)!.count }])),
+  return { criterion: 'league_price_mean', participantCount: participants.length, averages,
+    qualityByPlayer: Object.fromEntries([...selection.values()].flat().map(p => [p.id!, { price: quality.get(p.id!)! }])),
     realPlayerIdsByParticipant: Object.fromEntries([...selection].map(([id, players]) => [id, players.map(p => p.id!)])) };
 }
 
-export { setupParticipantAfterJoin, drawTournamentInitialSquads };
+export { setupParticipantAfterJoin, drawTournamentInitialSquads, addMarketPlayersForNewParticipant, createDependantPlayersForSelection, getTournamentReservedRealPlayerIds };

@@ -1,0 +1,84 @@
+<section class="draft-room" aria-live="polite">
+  <p class="draft-status" [class.offline]="!connected">{{ connected ? 'Conectado a la sala' : 'Reconectando…' }}</p>
+  <p role="alert" class="draft-error" *ngIf="error">{{ error }}</p>
+
+  <ng-container *ngIf="state?.state === 'waiting'">
+    <h2>Sala de espera · Draft</h2>
+    <p>Cuando todos estén en la sala y marquen "Listo", el creador arranca el draft. Después no se pueden sumar participantes.</p>
+    <p *ngIf="invitationCode">Código de invitación: <strong>{{ invitationCode }}</strong></p>
+    <ul class="draft-people">
+      <li *ngFor="let p of activeParticipants">
+        <span>{{ p.username ?? 'Participante' }}{{ p.userId === state?.creatorUserId ? ' · creador' : '' }}</span>
+        <span class="badge" [class.ok]="p.ready && p.online">{{ p.ready && p.online ? 'Listo' : p.online ? 'En la sala' : 'Desconectado' }}</span>
+      </li>
+    </ul>
+    <button type="button" *ngIf="me" (click)="toggleReady()" [disabled]="busy || !connected">{{ me.ready ? 'Ya no estoy listo' : 'Estoy listo' }}</button>
+    <button type="button" *ngIf="isCreator" (click)="startDraft()" [disabled]="busy || !everyoneReady">Iniciar draft</button>
+    <p *ngIf="isCreator && !everyoneReady">El botón se habilita cuando todos los de la sala estén en "Listo".</p>
+  </ng-container>
+
+  <ng-container *ngIf="state?.state === 'drafting'">
+    <h2>Draft en curso</h2>
+    <div class="turn" [class.mine]="isMyTurn">
+      <strong *ngIf="state?.turn as turn">
+        {{ isMyTurn ? 'Es tu turno' : 'Turno de ' + (turnOwner?.username ?? 'participante') }}
+        · {{ turn.phase === 'recovery' ? 'Recuperación' : 'Ronda ' + turn.round }} · elección {{ turn.pickNumber }}
+      </strong>
+      <span class="clock">{{ remainingSeconds }} s</span>
+    </div>
+    <ol class="order">
+      <li *ngFor="let p of orderedParticipants" [class.current]="p.id === state?.turn?.participantId">
+        {{ p.username }} ({{ p.picks }}/11){{ p.retired ? ' · retirado' : '' }}{{ p.online ? '' : ' · desconectado' }}
+      </li>
+    </ol>
+
+    <section class="formations" *ngIf="me">
+      <h3>Formaciones posibles con tu plantel</h3>
+      <ul>
+        <li *ngFor="let f of me.formations">{{ f.formation }}: {{ missingText(f.missing) }}{{ f.outOfPosition ? ' · ' + f.outOfPosition + ' fuera de posición' : '' }}</li>
+      </ul>
+    </section>
+
+    <section class="search" *ngIf="me">
+      <h3>Buscar jugador</h3>
+      <div class="filters">
+        <input type="search" [(ngModel)]="filters.text" placeholder="Nombre" aria-label="Buscar por nombre">
+        <select [(ngModel)]="filters.position" aria-label="Posición">
+          <option value="">Todas las posiciones</option>
+          <option *ngFor="let entry of positionLabel | keyvalue" [value]="entry.key">{{ entry.value }}</option>
+        </select>
+        <select [(ngModel)]="filters.teamId" aria-label="Equipo">
+          <option value="">Todos los equipos</option>
+          <option *ngFor="let team of teams" [value]="team.id">{{ team.name }}</option>
+        </select>
+        <input type="number" [(ngModel)]="filters.minPrice" placeholder="Precio mín." aria-label="Precio mínimo">
+        <input type="number" [(ngModel)]="filters.maxPrice" placeholder="Precio máx." aria-label="Precio máximo">
+      </div>
+      <ul class="results">
+        <li *ngFor="let player of results">
+          <span>{{ player.name }} · {{ positionLabel[player.position] ?? player.position }} · {{ player.teamName }} · {{ player.price != null ? ('$' + (player.price | number:'1.0-0')) : 'sin cotización' }}</span>
+          <button type="button" (click)="pick(player)" [disabled]="!isMyTurn || busy">Elegir</button>
+        </li>
+      </ul>
+    </section>
+
+    <section class="board">
+      <h3>Elecciones</h3>
+      <div class="board-grid">
+        <article *ngFor="let p of orderedParticipants">
+          <h4>{{ p.username }}</h4>
+          <ol><li *ngFor="let player of picksOf(p.id)">{{ player.name }} <small>{{ positionLabel[player.position] ?? '' }}</small></li></ol>
+        </article>
+      </div>
+    </section>
+
+    <section class="retire" *ngIf="me">
+      <button type="button" class="danger" (click)="confirmRetire()" [disabled]="busy">
+        {{ retireStep === 0 ? 'Retirarme del draft' : retireStep === 1 ? '¿Seguro? Perdés tu lugar y tus jugadores quedan libres' : 'Confirmar retiro definitivo' }}
+      </button>
+      <button type="button" *ngIf="retireStep > 0" (click)="retireStep = 0">Cancelar</button>
+    </section>
+  </ng-container>
+
+  <p *ngIf="state?.state === 'completed'">El draft terminó. Cargando el torneo…</p>
+</section>

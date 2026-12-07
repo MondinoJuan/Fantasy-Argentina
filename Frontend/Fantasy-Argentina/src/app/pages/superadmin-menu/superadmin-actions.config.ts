@@ -51,6 +51,7 @@ export type ActionField =
   | 'cupoSuplente'
   | 'teamIdEnApi'
   | 'matchdayNumber'
+  | 'matchdayId'
   | 'gameMatchId'
   | 'season'
   | 'limiteMin'
@@ -73,6 +74,7 @@ export const SUPERADMIN_FIELD_LABELS: Record<ActionField, string> = {
   cupoSuplente: 'Cupo suplente',
   teamIdEnApi: 'Team ID en API',
   matchdayNumber: 'Nro fecha',
+  matchdayId: 'ID de fecha local',
   gameMatchId: 'IdMatch (opcional)',
   season: 'Season local (opcional para puntos)',
   limiteMin: 'Límite mínimo traducido',
@@ -110,7 +112,7 @@ export const SUPERADMIN_ACTION_CONFIG: Record<SuperadminAction, { title: string;
   getLeaguesTournamentCounts: { title: 'Leagues persistidas + cantidad de tournaments', fields: [] },
   getMatchdayAutomationSchedule: { title: 'Ver fecha actualización puntos/market por fecha', fields: [] },
 
-  rankingsByDate: { title: 'Recuperar rankings por jugador/fecha', fields: ['competitionId'] },
+  rankingsByDate: { title: 'Recuperar notas de una fecha', fields: ['competitionId', 'matchdayId'] },
   updateTeamSquad: { title: 'Actualizar plantilla de equipos por League ID', fields: ['leagueId'] },
   syncPlayedMatchResults: { title: 'Actualizar resultados jugados', fields: ['competitionId'] },
   sumEndOfMatchdayPoints: { title: 'Suma puntos de fin de fecha', fields: ['leagueId', 'matchdayNumber', 'season', 'gameMatchId'] },

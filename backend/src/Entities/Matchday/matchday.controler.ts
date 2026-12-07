@@ -2,6 +2,11 @@ import { Request, Response, NextFunction } from 'express';
 import { Matchday } from './matchday.entity.js';
 import { orm } from '../../shared/db/orm.js';
 import { MATCHDAY_STATUSES, isEnumValue } from '../../shared/domain-enums.js';
+import { LockMode } from '@mikro-orm/core';
+import { League } from '../League/league.entity.js';
+import { cancelTransfersForMatchday } from '../../shared/services/gameCommands.service.js';
+import { entityId } from '../../shared/domain/game-rules.js';
+import { catalogTournamentId, tournamentLeagueId } from '../../shared/services/tournamentCatalog.service.js';
 
 const em = orm.em;
 
@@ -32,7 +37,9 @@ function sanitizeMatchdayInput(req: Request, res: Response, next: NextFunction) 
 
 async function findAll(req: Request, res: Response) {
   try {
-    const items = await em.find(Matchday, {}, { populate: ['league'] });
+    const tournamentId = catalogTournamentId(req.query as any);
+    const where = tournamentId ? { league: await tournamentLeagueId(em as any, tournamentId) } : {};
+    const items = await em.find(Matchday, where, { populate: ['league'] });
     res.status(200).json({ message: 'found all matchdays', data: items });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -72,9 +79,13 @@ async function update(req: Request, res: Response) {
     }
 
     const id = parseId(req.params.id);
-    const itemToUpdate = await em.getReference(Matchday, id);
-    em.assign(itemToUpdate, req.body.sanitizeMatchdayInput);
-    await em.flush();
+    const itemToUpdate = await orm.em.fork().transactional(async tx => {
+      const date = await tx.findOneOrFail(Matchday, id);
+      await tx.findOneOrFail(League, entityId(date.league), { lockMode: LockMode.PESSIMISTIC_WRITE });
+      await tx.refresh(date);
+      if (req.body.sanitizeMatchdayInput.status === 'cancelled') await cancelTransfersForMatchday(tx, date);
+      return tx.assign(date, req.body.sanitizeMatchdayInput);
+    });
     res.status(200).json({ message: 'matchday updated', data: itemToUpdate });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -84,9 +95,13 @@ async function update(req: Request, res: Response) {
 async function remove(req: Request, res: Response) {
   try {
     const id = parseId(req.params.id);
-    const item = em.getReference(Matchday, id);
-    em.remove(item);
-    await em.flush();
+    await orm.em.fork().transactional(async tx => {
+      const date = await tx.findOneOrFail(Matchday, id);
+      await tx.findOneOrFail(League, entityId(date.league), { lockMode: LockMode.PESSIMISTIC_WRITE });
+      await cancelTransfersForMatchday(tx, date);
+      await tx.flush();
+      tx.remove(date);
+    });
     res.status(200).json({ message: 'matchday deleted' });
   } catch (error: any) {
     res.status(500).json({ message: error.message });

@@ -32,6 +32,8 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
   @Input() leagueId: number | null = null;
   @Input() participantId!: number;
   @Input() availableMoney = 0;
+  @Input() bidDeadline: number | null = null;
+  @Input() serverClockSkewMs = 0;
   @Input() dependantPlayersById: Record<number, any> = {};
   @Input() realPlayersById: Record<number, any> = {};
   @Input() realTeamNameById: Record<number, string> = {};
@@ -54,6 +56,14 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
   private _pendingRealPlayer: any = null;
 
   constructor(private readonly apiService: ApiService) {}
+
+  get isBidWindowOpen(): boolean {
+    return this.bidDeadline !== null && this.bidDeadline > Date.now() + this.serverClockSkewMs;
+  }
+
+  private bidsForMarket(bids: any[]): any[] {
+    return bids.filter(bid => this.extractId(bid.matchdayMarket) === this.marketId);
+  }
 
   ngOnInit(): void {
     this.resolvePlayer();
@@ -82,7 +92,7 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
 
     if (!this.tournamentId || !this.participantId || !this.player?.realPlayerId) return;
 
-    const prefetchedBids = this.bidsByRealPlayerId[this.player.realPlayerId] ?? [];
+    const prefetchedBids = this.bidsForMarket(this.bidsByRealPlayerId[this.player.realPlayerId] ?? []);
     if (prefetchedBids.length > 0) {
       const participantBid = prefetchedBids.find((bid: any) => this.extractId(bid.participant) === this.participantId);
       if (participantBid) {
@@ -94,7 +104,7 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
 
     this.apiService.searchBidsByTournamentAndRealPlayer(this.tournamentId, this.player.realPlayerId).subscribe({
       next: (response) => {
-        const participantBid = (response?.data ?? []).find((bid: any) => this.extractId(bid.participant) === this.participantId);
+        const participantBid = this.bidsForMarket(response?.data ?? []).find(bid => this.extractId(bid.participant) === this.participantId);
         if (participantBid) {
           this.existingBidForSelectedPlayer = participantBid;
           this.bidAmount = Number(participantBid?.offeredAmount ?? 100);
@@ -120,11 +130,19 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
       this.bidError = 'No se pudo identificar el jugador para ofertar.';
       return;
     }
+    if (!this.isBidWindowOpen) {
+      this.bidError = 'Terminó el plazo para ofertar.';
+      return;
+    }
 
     const amount = Number(this.bidAmount);
     const previousAmount = Number(this.existingBidForSelectedPlayer?.offeredAmount ?? 0);
     const requiredIncrement = amount - previousAmount;
-    const translatedValue = Math.ceil(Number(this.player?.translatedValue ?? 0));
+    if (this.player.translatedValue === null) {
+      this.bidError = 'La cotización del jugador todavía no está disponible.';
+      return;
+    }
+    const translatedValue = Math.ceil(this.player.translatedValue);
 
     if (!Number.isSafeInteger(amount) || amount <= 0) {
       this.bidError = 'Ingresá un monto válido.';
@@ -213,7 +231,7 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
             position: this.normalizePosition(cachedRealPlayer?.position),
             teamName: this.realTeamNameById[realTeamId] ?? 'Sin equipo',
             totalScore: Number(this.performancesByRealPlayerId[realPlayerId] ?? 0),
-            totalBids: Number((this.bidsByRealPlayerId[realPlayerId] ?? []).length),
+            totalBids: this.bidsForMarket(this.bidsByRealPlayerId[realPlayerId] ?? []).filter(bid => bid.status === 'active').length,
             translatedValue,
           };
           this.isLoading = false;
@@ -268,7 +286,8 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
       switchMap(({ realTeam, leagueId }) => {
         const realPlayerId = this._pendingRealPlayerId;
         return forkJoin({
-          performances: this.apiService.searchPlayerPerformances(),
+          // Only this player's ratings (the full table was downloaded once per card before).
+          performances: this.apiService.searchPlayerPerformances({ realPlayerId }),
           bidsInfo: this.apiService.searchBidsByTournamentAndRealPlayer(this.tournamentId, realPlayerId),
         }).pipe(
           map(({ performances, bidsInfo }) => ({
@@ -296,7 +315,7 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
           position: this.normalizePosition(realPlayer?.position),
           teamName,
           totalScore,
-          totalBids: Number(bidsInfo?.totalParticipants ?? bidsInfo?.totalBids ?? bidsInfo?.data?.length ?? 0),
+          totalBids: this.bidsForMarket(bidsInfo?.data ?? []).filter(bid => bid.status === 'active').length,
           translatedValue,
         };
         this.isLoading = false;
@@ -309,10 +328,11 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
   }
 
   isBidInvalid(): boolean {
-    if (!this.player) return true;
+    if (!this.player || !this.isBidWindowOpen) return true;
 
     const amount = Number(this.bidAmount);
-    const translatedValue = Math.ceil(Number(this.player.translatedValue ?? 0));
+    if (this.player.translatedValue === null) return true;
+    const translatedValue = Math.ceil(this.player.translatedValue);
     const previousAmount = Number(this.existingBidForSelectedPlayer?.offeredAmount ?? 0);
     const requiredIncrement = amount - previousAmount;
 
@@ -349,8 +369,8 @@ export class RealPlayerMarketCardComponent implements OnInit, OnChanges {
 
   private resolveTranslatedValue(realPlayerId: number, leagueId: number): number | null {
     if (!Number.isFinite(leagueId) || leagueId <= 0) return null;
-    const translated = Number(this.translatedValuesByRealPlayerId[realPlayerId] ?? null);
-    return Number.isFinite(translated) ? translated : null;
+    const translated = this.translatedValuesByRealPlayerId[realPlayerId];
+    return typeof translated === 'number' && Number.isFinite(translated) ? translated : null;
   }
 
   private extractDependantRealPlayerId(dependant: any): number | null {

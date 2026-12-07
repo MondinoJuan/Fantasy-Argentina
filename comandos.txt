@@ -19,4 +19,4 @@ Desarrollo usa /api y el proxy a localhost:3000. Producción usa environment.pro
 Configurar MySQL y backend/.env; no subir secretos al repositorio.
 
 Copiar backend/.env.example a backend/.env y completar DATABASE_URL y AUTH_TOKEN_SECRET.
-Aplicar migraciones 02 a 07, con el preflight de 04, antes de iniciar esta versión sobre una base existente.
+Aplicar migraciones 02 a 10, con el preflight de 04, antes de iniciar esta versión sobre una base existente.

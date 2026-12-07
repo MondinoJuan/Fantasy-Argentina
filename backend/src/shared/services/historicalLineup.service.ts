@@ -1,3 +1,4 @@
+import { PLAYING_DRAW_STATES } from '../domain-enums.js';
 import { EntityManager, FlushMode, LockMode } from '@mikro-orm/core';
 import { MatchdayLineup } from '../../Entities/MatchdayLineup/matchdayLineup.entity.js';
 import { SquadRevision } from '../../Entities/SquadRevision/squadRevision.entity.js';
@@ -33,10 +34,15 @@ async function ensureLegacyBaselines(em: EntityManager, participant: Participant
 export async function initializeSquadHistory(em: EntityManager): Promise<void> {
   const participants = await em.find(Participant, {}, { orderBy: { id: 'asc' } });
   for (const participant of participants) {
-    await em.transactional(async (tx) => {
-      const managed = await tx.findOneOrFail(Participant, { id: participant.id }, { lockMode: LockMode.PESSIMISTIC_WRITE });
-      await ensureLegacyBaselines(tx, managed);
-    });
+    try {
+      await em.transactional(async (tx) => {
+        const managed = await tx.findOneOrFail(Participant, { id: participant.id }, { lockMode: LockMode.PESSIMISTIC_WRITE });
+        await ensureLegacyBaselines(tx, managed);
+      });
+    } catch (error: any) {
+      // One participant without valid history must not keep the backend down.
+      console.error(`[lineup-history][participant=${participant.id}] ${error?.message ?? error}`);
+    }
   }
 }
 
@@ -89,7 +95,7 @@ export async function captureDueLineups(em: EntityManager, now = new Date()): Pr
   try {
     const matchdays = await em.find(Matchday, { startDate: { $lte: now }, status: { $nin: ['completed', 'cancelled'] } });
     for (const matchday of matchdays) {
-      const participants = await em.find(Participant, { tournament: { league: matchday.league, initialDrawState: { $ne: 'waiting' } } });
+      const participants = await em.find(Participant, { tournament: { league: matchday.league, initialDrawState: { $in: [...PLAYING_DRAW_STATES] } } });
       const matches = await em.find(GameMatch, { matchday, startDateTime: { $lte: now }, status: { $in: ['in_progress', 'finalizado'] } });
       for (const participant of participants) {
         try {

@@ -4,6 +4,8 @@ import { orm } from '../../shared/db/orm.js';
 import { League } from '../League/league.entity.js';
 import { requestSportsApiPro } from '../../integrations/sportsapipro/sportsapipro.client.js';
 import { ensureLeagueParticipation } from '../RealTeamLeagueParticipation/realTeamLeagueParticipation.service.js';
+import { catalogTournamentId, tournamentRealPlayerIds } from '../../shared/services/tournamentCatalog.service.js';
+import { RealPlayer } from '../RealPlayer/realPlayer.entity.js';
 
 const em = orm.em;
 
@@ -29,7 +31,15 @@ function sanitizeRealTeamInput(req: Request, res: Response, next: NextFunction) 
 
 async function findAll(req: Request, res: Response) {
   try {
-    const items = await em.find(RealTeam, {}, { populate: ['league'] });
+    const tournamentId = catalogTournamentId(req.query as any);
+    let where: Record<string, any> = {};
+    if (tournamentId) {
+      const { teamIds, playerIds } = await tournamentRealPlayerIds(em as any, tournamentId);
+      // Teams of the league plus current teams of players the tournament references.
+      const players = playerIds.length ? await em.find(RealPlayer, { id: { $in: playerIds } }, { fields: ['realTeam'] as any }) : [];
+      where = { id: { $in: [...new Set([...teamIds, ...players.map(p => Number((p.realTeam as any)?.id ?? p.realTeam))])] } };
+    }
+    const items = await em.find(RealTeam, where, { populate: ['league'] });
     res.status(200).json({ message: 'found all real teams', data: items });
   } catch (error: any) {
     res.status(500).json({ message: error.message });

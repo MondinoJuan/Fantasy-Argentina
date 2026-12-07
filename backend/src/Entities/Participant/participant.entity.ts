@@ -43,6 +43,14 @@ export class Participant extends BaseEntity {
   @Property({ type: 'datetime', nullable: true })
   retiredAt?: Date | null = null;
 
+  /** Draft lobby: the participant pressed "Listo". Cleared when their connection drops. */
+  @Property({ type: 'datetime', nullable: true })
+  readyAt?: Date | null = null;
+
+  /** Set by a retired user to remove the tournament from their own list (visual only). */
+  @Property({ type: 'datetime', nullable: true })
+  hiddenAt?: Date | null = null;
+
 
   @OneToMany(() => ParticipantSquad, (participantSquad) => participantSquad.participant, {
     cascade: [Cascade.ALL],

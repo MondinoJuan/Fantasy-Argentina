@@ -12,11 +12,11 @@ La sala muestra participantes, invitación, actualización manual y el botón de
 
 ## Qué significa equilibrado
 
-La calidad de un jugador es el **promedio aritmético de sus notas deportivas guardadas en `PlayerPerformance` para esa liga**. Se usa cada nota finita disponible, sin ponderarla por precio ni aplicar capitán o penalizaciones de alineación. No se usan las posiciones de la clasificación, los premios ni las cotizaciones monetarias.
+La calidad de un jugador es **su cotización en la liga** (`RealPlayerLeagueValue.translatedValue`). Está disponible para todos los jugadores desde el inicio de la temporada, no consume la API y su evolución es gradual (pondera los últimos cinco partidos), así que un único buen partido no convierte a un jugador débil en el mejor. No se usan las posiciones de la clasificación ni los premios.
 
-Se sortean candidatos de un fondo común. El reparto combina jugadores de mayor y menor nota para aproximar los promedios de los once de todos los participantes; se comparan hasta 64 repartos. El orden de inscripción no concede prioridad. Los puestos de cancha solo son una condición para formar los once (1 arquero, 4 defensores, 4 mediocampistas y 2 delanteros). El equilibrio es aproximado según las notas y disponibilidad; no garantiza rendimiento futuro ni igualdad exacta.
+Se sortean candidatos de un fondo común. El reparto combina jugadores de mayor y menor nota para aproximar los promedios de los once de todos los participantes; se comparan hasta 64 repartos. El orden de inscripción no concede prioridad. Los puestos de cancha solo son una condición para formar los once (1 arquero, 4 defensores, 4 mediocampistas y 2 delanteros). El equilibrio es aproximado según las cotizaciones y la disponibilidad; no garantiza rendimiento futuro ni igualdad exacta.
 
-Un jugador sin notas no tiene una calidad conocida y no se le inventa un promedio ni se reemplaza por su precio. Si no hay suficientes jugadores con notas en algún puesto, o no alcanza el fondo para planteles y mercado, el inicio devuelve un aviso y conserva la sala de espera completa. No consulta al proveedor para intentar completar datos. Puede reintentarse después de que existan más datos locales o se ajuste la cantidad de participantes.
+Un jugador sin cotización no participa del sorteo inicial. Si no hay suficientes jugadores con cotización en algún puesto, o no alcanza el fondo para planteles y mercado, el inicio devuelve un aviso y conserva la sala de espera completa. No consulta al proveedor para intentar completar datos. Puede reintentarse después de que existan más datos locales o se ajuste la cantidad de participantes.
 
 También debe existir una fecha abierta de la liga donde publicar el mercado. Si no existe, se revierte el inicio o ingreso; no se inventan fechas deportivas ni se publica un mercado asociado a una fecha ya cerrada.
 
@@ -26,7 +26,7 @@ El resumen guardado incluye criterio, participantes iniciales, promedios de plan
 
 Después de arrancar siguen admitiéndose nuevos participantes. Cada uno recibe once jugadores aleatorios para la formación inicial, sin suplentes, entre los jugadores activos de la liga que estén libres en ese torneo. Se excluyen todos los planteles vigentes, las posesiones activas y los jugadores publicados en mercados abiertos. Se agregan tres jugadores al mercado por el nuevo participante.
 
-Ese ingreso no vuelve a sortear el torneo ni modifica los planteles existentes. No requiere notas para los jugadores restantes: el criterio solicitado para el ingreso tardío es la selección aleatoria de once libres. Inscripción, asignación, propiedad y ampliación del mercado se confirman juntas; si falta disponibilidad, se revierte todo el ingreso. El retiro continúa conservando historial y no permite reingresar para repetir una asignación.
+Ese ingreso no vuelve a sortear el torneo ni modifica los planteles existentes. No requiere cotizaciones para los jugadores restantes: el criterio solicitado para el ingreso tardío es la selección aleatoria de once libres. Inscripción, asignación, propiedad y ampliación del mercado se confirman juntas; si falta disponibilidad, se revierte todo el ingreso. El retiro continúa conservando historial y no permite reingresar para repetir una asignación.
 
 ## Puntos, cierres y seguridad
 

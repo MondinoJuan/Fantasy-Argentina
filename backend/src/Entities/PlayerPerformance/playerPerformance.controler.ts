@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { PlayerPerformance } from './playerPerformance.entity.js';
 import { orm } from '../../shared/db/orm.js';
+import { catalogTournamentId, tournamentLeagueId } from '../../shared/services/tournamentCatalog.service.js';
 
 const em = orm.em;
 
@@ -28,7 +29,13 @@ function sanitizePlayerPerformanceInput(req: Request, res: Response, next: NextF
 
 async function findAll(req: Request, res: Response) {
   try {
-    const items = await em.find(PlayerPerformance, {}, { populate: ['realPlayer', 'matchday', 'league', 'match'] });
+    // Optional filters: ?tournamentId= (performances of its league) and ?realPlayerId=.
+    const tournamentId = catalogTournamentId(req.query as any);
+    const realPlayerId = catalogTournamentId({ tournamentId: req.query.realPlayerId } as any);
+    const where: Record<string, any> = {};
+    if (tournamentId) where.league = await tournamentLeagueId(em as any, tournamentId);
+    if (realPlayerId) where.realPlayer = realPlayerId;
+    const items = await em.find(PlayerPerformance, where, { populate: ['realPlayer', 'matchday', 'league', 'match'] });
     res.status(200).json({ message: 'found all player performances', data: items });
   } catch (error: any) {
     res.status(500).json({ message: error.message });

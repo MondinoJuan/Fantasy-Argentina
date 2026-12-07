@@ -35,6 +35,11 @@ import { startMatchdayAutomationScheduler } from './automation/matchdayAutomatio
 import { gameAccessMiddleware } from './shared/http/game-access.middleware.js';
 import { MatchdayLineupRouter } from './Entities/MatchdayLineup/matchdayLineup.routes.js';
 import { initializeSquadHistory } from './shared/services/historicalLineup.service.js';
+import { runWithRequestState } from './shared/http/request-state.js';
+import { startDraftTicker } from './shared/services/draft.service.js';
+
+// Long-lived server-sent event connections (draft room) are exempt from the request timeout and IP rate limit.
+const isEventStream = (req: express.Request) => req.method === 'GET' && /\/draft-stream$/.test(req.path);
 
 function getAllowedCorsOrigins(): string[] {
   const raw = process.env.CORS_ALLOWED_ORIGINS ?? '';
@@ -87,6 +92,7 @@ function getRateLimitConfig() {
 }
 
 function rateLimitMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (isEventStream(req)) return next();
   const { windowMs, maxRequests } = getRateLimitConfig();
   const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
   const now = serverNowMs();
@@ -143,17 +149,21 @@ function mutationRateLimitMiddleware(req: express.Request, res: express.Response
 }
 
 function requestTimeoutMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (isEventStream(req)) return next();
   const timeoutMsRaw = Number.parseInt(process.env.REQUEST_TIMEOUT_MS ?? '', 10);
   const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0 ? timeoutMsRaw : 30_000;
 
+  const state = { timedOut: false };
   res.setTimeout(timeoutMs, () => {
+    // Game transactions check this flag before committing, so a timed-out operation is rolled back.
+    state.timedOut = true;
     res.locals.requestTimedOut = true;
     if (!res.headersSent) {
-      res.status(503).json({ message: 'Request timeout exceeded. Please retry.' });
+      res.status(503).json({ message: 'La operación tardó demasiado y se canceló. Reintentá.' });
     }
   });
 
-  next();
+  runWithRequestState(state, () => next());
 }
 
 const app = express();
@@ -235,6 +245,7 @@ const HOST = process.env.HOST ?? '0.0.0.0';
 await initializeSquadHistory(orm.em.fork());
 await initializeGameIntegrity(orm.em.fork());
 startMatchdayAutomationScheduler();
+await startDraftTicker();
 
 app.listen(PORT, HOST, () => {
   console.log(`Listening on http://${HOST}:${PORT}`);

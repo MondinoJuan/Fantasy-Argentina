@@ -29,7 +29,6 @@ export class SignUpComponent {
       username: ['', [Validators.required, Validators.minLength(3)]],
       mail: ['', [Validators.required, Validators.email]],
       password: ['', [Validators.required, Validators.minLength(4)]],
-      superadminCode: ['']
     });
   }
 
@@ -50,7 +49,6 @@ export class SignUpComponent {
       password: formValue.password,
       registrationDate: new Date(),
       type: 'USER' as const,
-      superadminCode: formValue.superadminCode,
     };
 
     this.apiService.postUser(payload)
@@ -61,8 +59,8 @@ export class SignUpComponent {
           this.signUpForm.reset();
           setTimeout(() => this.router.navigate(['/logIn']), 900);
         },
-        error: () => {
-          this.errorMessage = 'No se pudo crear la cuenta. Verificá los datos e intentá otra vez.';
+        error: (error) => {
+          this.errorMessage = error?.error?.message ?? 'No se pudo crear la cuenta. Verificá los datos e intentá otra vez.';
         }
       });
   }

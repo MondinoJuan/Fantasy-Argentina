@@ -5,7 +5,7 @@ Referencia funcional: `Reglas.md`. Actualizado el 17 de octubre de 2026. Este ar
 ## Implementación existente
 
 - Autenticación con contraseña scrypt, token firmado y sesión Angular.
-- Creación e inscripción por código en sala de espera. El creador arranca con un sorteo conjunto de once por participante, equilibrado por promedio de notas; los ingresos tardíos reciben once aleatorios libres.
+- Creación e inscripción por código en sala de espera. El creador arranca con un sorteo conjunto de once por participante, equilibrado por promedio de cotizaciones; los ingresos tardíos reciben once aleatorios libres.
 - Configuración en formulario, controller y entidad: nombre, liga, presupuesto, días de espera de cláusulas, cambios de alineación durante fecha y ejecución de cláusulas durante fecha.
 - Mercado, pujas, negociación, venta rápida, compra por cláusula y blindaje.
 - Capitán y cálculo de aportes, clasificaciones general y por fecha.
@@ -36,11 +36,11 @@ La creación de la cláusula inicial desde la pantalla existente sigue permitida
 |---|---|---|
 | Mercado | 3 jugadores por participante | Implementado: ingreso y renovación agregan 3; la renovación excluye también las compras recién adjudicadas. |
 | Cierre | Último inicio +5h; si sigue en curso, reintento +4h | Implementado con trabajos persistentes, reintentos, transacción y recuperación de postergados a inicio + 5h; requiere migración. |
-| Transferencias | Inmediatas/diferidas elegibles al crear | El selector específico no figura en el modelo/formulario actual; pendiente. |
+| Transferencias | Inmediatas/diferidas elegibles al crear | Implementado. Las negociaciones y cláusulas autorizadas en una fecha se reservan y se liquidan al cierre en modo diferido. Requiere migración 08. |
 | Plantel | 11 titulares y 5 suplentes; solo 11 iniciales | Implementado: límites en servidor y transferencias, propiedad relacional y puestos explícitos; requiere migración 04. |
 | Capitán | Duplica puntos | Implementado; se conserva. |
 | Cláusula | Traducido + 3M, aumentos por torneo y conservación | Compra y blindaje pasan por el servicio común, con propiedad, límites y conservación del precio al transferir. |
-| Sorteo equilibrado | Promedio parecido de notas deportivas | Implementado: sala de espera, arranque por el creador y reparto conjunto por notas locales; ingresos tardíos con once libres y 3 nuevos de mercado. Requiere migración 07. |
+| Sorteo equilibrado | Promedio parecido de cotizaciones | Implementado: sala de espera, arranque por el creador y reparto conjunto por cotización en la liga; ingresos tardíos con once libres y 3 nuevos de mercado. Requiere migración 07. |
 | Empates | Igual premio a igual puntaje | Implementado: misma posición y premio para puntajes iguales de la fecha. |
 | Precios | Evolución por rendimiento | Implementado: inicialización separada, signo del desvío corregido, orden por inicio del partido, base e historial idempotente; requiere migración 05. |
 | Puntos históricos | Alineación congelada por fecha; por partido si se permiten cambios | Implementado con revisiones y copias históricas; requiere aplicar la migración del punto 2 y verificar integración con MySQL. |
@@ -81,4 +81,4 @@ Ver `docs/PRECIOS_EXPERIENCIA_Y_PRIVACIDAD.md`. El retiro conserva historial y e
 
 ## Sala de espera y sorteo por calidad
 
-La aclaración posterior reemplaza el equilibrio monetario por el promedio de notas locales. Ver `docs/SORTEO_Y_SALA_DE_ESPERA.md`. El sorteo inicial ocurre una sola vez cuando el creador arranca; luego siguen admitiéndose participantes con once libres, sin volver a repartir los equipos existentes.
+La última decisión vuelve a equilibrar por cotización: existe para todos los jugadores desde el inicio de la temporada, no consume la API y no se distorsiona por un único buen partido. Ver `docs/SORTEO_Y_SALA_DE_ESPERA.md`. El sorteo inicial ocurre una sola vez cuando el creador arranca; luego siguen admitiéndose participantes con once libres, sin volver a repartir los equipos existentes.

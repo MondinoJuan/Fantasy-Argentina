@@ -237,11 +237,26 @@ export class ApiService {
   searchTournamentByPublicCode(publicCode: string) { return this.http.get<responseTournamentI>(`${this.url}/tournaments/by-public-code/${encodeURIComponent(publicCode)}`); }
   postTournament(tournament: addTournamentI) { return this.http.post<responseTournamentI>(`${this.url}/tournaments`, tournament); }
   startTournament(id: number) { return this.http.post<any>(`${this.url}/tournaments/${id}/start`, {}); }
+  // Draft mode
+  getDraftState(id: number) { return this.http.get<{ data: any }>(`${this.url}/tournaments/${id}/draft`); }
+  setDraftReady(id: number, ready: boolean) { return this.http.post<{ data: any }>(`${this.url}/tournaments/${id}/ready`, { ready }); }
+  draftPick(id: number, realPlayerId: number) { return this.http.post<{ data: any }>(`${this.url}/tournaments/${id}/draft-pick`, { realPlayerId }); }
+  /** Absolute URL of the draft event stream (read with fetch to keep the Authorization header). */
+  draftStreamUrl(id: number) { return `${this.url}/tournaments/${id}/draft-stream`; }
   updateTournament(tournament: tournamentI) { return this.http.put<responseTournamentI>(`${this.url}/tournaments/${tournament.id}`, tournament); }
   patchTournament(tournament: tournamentPatchI) { return this.http.patch<responseTournamentI>(`${this.url}/tournaments/${tournament.id}`, tournament); }
   removeTournament(id: number | string) { return this.http.delete<responseTournamentI>(`${this.url}/tournaments/${id}`); }
-  syncPostponedTournamentMatches(id: number | string) {
-    return this.http.post<{ message: string; pending: any[] }>(`${this.url}/tournaments/${id}/sync-postponed`, {});
+  saveTournamentSettings(id: number, settings: import('../modelos/tournament.interface').TournamentSettings) {
+    return this.http.patch<responseTournamentI>(`${this.url}/tournaments/${id}/organizer`, settings);
+  }
+  changeTournamentOrganizer(id: number, participantId: number) {
+    return this.http.post<responseTournamentI>(`${this.url}/tournaments/${id}/organizer`, { participantId });
+  }
+  matchdaySummary(tournamentId: number, matchdayId: number) {
+    return this.http.get<{ data: import('../modelos/matchday-summary.interface').MatchdaySummary }>(`${this.url}/tournaments/${tournamentId}/summary/${matchdayId}`);
+  }
+  manageEntity(entity: import('../pages/superadmin-menu/edit-entities.component').AdminEntity, id: number, method: 'GET' | 'PATCH' | 'DELETE', body?: object) {
+    return this.http.request<{ data?: Record<string, unknown> }>(method, `${this.url}/${entity}/${id}`, { body });
   }
 
   // Sports
@@ -286,6 +301,8 @@ export class ApiService {
   removeParticipant(id: number | string) { return this.http.delete<responseParticipantI>(`${this.url}/participants/${id}`); }
   joinParticipantByTournamentCode(payload: { userId: number; tournamentCode: string }) { return this.http.post<any>(`${this.url}/participants/join-by-code`, payload); }
   leaveParticipantTournament(payload: { userId: number; tournamentId: number }) { return this.http.post<any>(`${this.url}/participants/leave-tournament`, payload); }
+  /** Visual only: hides a tournament the user retired from from their own list. */
+  hideRetiredTournament(participantId: number) { return this.http.post<any>(`${this.url}/participants/${participantId}/hide`, {}); }
   participantSpendMoney(payload: { participantId: number; amount: number }) {
     return this.http.post<any>(`${this.url}/participants/${payload.participantId}/spend-money`, { amount: payload.amount });
   }
@@ -299,7 +316,8 @@ export class ApiService {
   }
 
   // Real Players
-  searchRealPlayers() { return this.http.get<realPlayerCollectionI>(`${this.url}/real-players`); }
+  /** Without tournamentId: full catalog (superadmin). With it: only what that tournament needs. */
+  searchRealPlayers(tournamentId?: number | null) { return this.http.get<realPlayerCollectionI>(`${this.url}/real-players${tournamentId ? '?tournamentId=' + tournamentId : ''}`); }
   searchRealPlayerById(id: number | string) { return this.http.get<responseRealPlayerI>(`${this.url}/real-players/${id}`); }
   searchRealPlayerByIdEnApi(idEnApi: number | string) { return this.http.get<responseRealPlayerI>(`${this.url}/real-players/by-id-en-api/${idEnApi}`); }
   postRealPlayer(realPlayer: addRealPlayerI) { return this.http.post<responseRealPlayerI>(`${this.url}/real-players`, realPlayer); }
@@ -315,7 +333,7 @@ export class ApiService {
   }
 
   // Real Teams
-  searchRealTeams() { return this.http.get<realTeamCollectionI>(`${this.url}/real-teams`); }
+  searchRealTeams(tournamentId?: number | null) { return this.http.get<realTeamCollectionI>(`${this.url}/real-teams${tournamentId ? '?tournamentId=' + tournamentId : ''}`); }
   searchRealTeamById(id: number | string) { return this.http.get<responseRealTeamI>(`${this.url}/real-teams/${id}`); }
   searchRealTeamByIdEnApi(idEnApi: number | string) { return this.http.get<responseRealTeamI>(`${this.url}/real-teams/by-id-en-api/${idEnApi}`); }
   postRealTeam(realTeam: addRealTeamI) { return this.http.post<responseRealTeamI>(`${this.url}/real-teams`, realTeam); }
@@ -337,7 +355,7 @@ export class ApiService {
   removeParticipantSquad(id: number | string) { return this.http.delete<responseParticipantSquadI>(`${this.url}/participant-squads/${id}`); }
 
   // Matchdays
-  searchMatchdays() { return this.http.get<matchdayCollectionI>(`${this.url}/matchdays`); }
+  searchMatchdays(tournamentId?: number | null) { return this.http.get<matchdayCollectionI>(`${this.url}/matchdays${tournamentId ? '?tournamentId=' + tournamentId : ''}`); }
   searchMatchdayById(id: number | string) { return this.http.get<responseMatchdayI>(`${this.url}/matchdays/${id}`); }
   postMatchday(matchday: addMatchdayI) { return this.http.post<responseMatchdayI>(`${this.url}/matchdays`, matchday); }
   updateMatchday(matchday: matchdayI) { return this.http.put<responseMatchdayI>(`${this.url}/matchdays/${matchday.id}`, matchday); }
@@ -375,7 +393,13 @@ export class ApiService {
   removeBid(id: number | string) { return this.http.delete<responseBidI>(`${this.url}/bids/${id}`); }
 
   // Player Performances
-  searchPlayerPerformances() { return this.http.get<playerPerformanceCollectionI>(`${this.url}/player-performances`); }
+  searchPlayerPerformances(filters: { tournamentId?: number | null; realPlayerId?: number | null } = {}) {
+    const query = new URLSearchParams();
+    if (filters.tournamentId) query.set('tournamentId', String(filters.tournamentId));
+    if (filters.realPlayerId) query.set('realPlayerId', String(filters.realPlayerId));
+    const suffix = query.toString();
+    return this.http.get<playerPerformanceCollectionI>(`${this.url}/player-performances${suffix ? '?' + suffix : ''}`);
+  }
   searchPlayerPerformanceById(id: number | string) { return this.http.get<responsePlayerPerformanceI>(`${this.url}/player-performances/${id}`); }
   postPlayerPerformance(playerPerformance: addPlayerPerformanceI) { return this.http.post<responsePlayerPerformanceI>(`${this.url}/player-performances`, playerPerformance); }
   updatePlayerPerformance(playerPerformance: playerPerformanceI) { return this.http.put<responsePlayerPerformanceI>(`${this.url}/player-performances/${playerPerformance.id}`, playerPerformance); }
@@ -542,11 +566,14 @@ export class ApiService {
     );
   }
 
-  searchExternalRankingsWithLocalPerformances(competitionId: number | string) {
-    return this.http.post<any>(
+  searchExternalRankingsWithLocalPerformances(competitionId: number | string, matchdayId?: number) {
+    return this.http.post<{ jobId: string }>(
       `${this.url}/external/sportsapipro/rankings/player-performances`,
-      { competitionId }
+      { competitionId, matchdayId }
     );
+  }
+  rankingsJob(jobId: string) {
+    return this.http.get<{ data: { status: 'running' | 'completed' | 'failed'; error?: string } }>(`${this.url}/external/sportsapipro/rankings/player-performances/${encodeURIComponent(jobId)}`);
   }
 
   postTournamentSumEndOfMatchdayPoints(payload: { leagueId: number; matchdayNumber: number; season?: string; gameMatchId?: number }) {

@@ -55,7 +55,10 @@ export class LogInComponent {
           }
 
           this.authService.setSession(token, user);
-          this.router.navigate([user.type === 'SUPERADMIN' ? '/superadmin-menu' : '/landingPage']);
+          const summary = sessionStorage.getItem('pendingMatchdaySummary');
+          sessionStorage.removeItem('pendingMatchdaySummary');
+          if (summary && /^\/torneo\/\d+\/resumen\/\d+$/.test(summary)) void this.router.navigateByUrl(summary);
+          else void this.router.navigate([user.type === 'SUPERADMIN' ? '/superadmin-menu' : '/landingPage']);
         },
         error: (error) => {
           const status = Number(error?.status ?? 0);

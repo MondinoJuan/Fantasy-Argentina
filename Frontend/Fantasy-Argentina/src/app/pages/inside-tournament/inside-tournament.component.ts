@@ -10,6 +10,7 @@ import { RequestCacheService } from '../../servicios/request-cache.service';
 import { FootballPitchComponent, PitchPlayer, FORMATION_LAYOUTS } from '../../components/football-pitch/football-pitch.component';
 import { RealPlayerMarketCardComponent } from '../../components/real-player-market-card/real-player-market-card.component';
 import { RivalsRealPlayerListComponent } from '../../components/rivals-real-player-list/rivals-real-player-list.component';
+import { DraftRoomComponent } from '../../components/draft-room/draft-room.component';
 
 interface SquadPlayerView {
   id?: number;
@@ -22,7 +23,7 @@ interface SquadPlayerView {
 @Component({
   selector: 'app-inside-tournament',
   standalone: true,
-  imports: [CommonModule, FormsModule, FootballPitchComponent, RealPlayerMarketCardComponent, RivalsRealPlayerListComponent, AccessibleDialogDirective],
+  imports: [CommonModule, FormsModule, FootballPitchComponent, RealPlayerMarketCardComponent, RivalsRealPlayerListComponent, AccessibleDialogDirective, DraftRoomComponent],
   templateUrl: './inside-tournament.component.html',
   styleUrl: './inside-tournament.component.scss'
 })
@@ -56,8 +57,8 @@ export class InsideTournamentComponent implements OnInit {
   startingPlayersForPitch: PitchPlayer[] = [];
   startingSlotsForPitch: { slotId: string; realPlayerId: number | null }[] = [];
   substitutePlayersForPitch: PitchPlayer[] = [];
-  marketDependantIds: Array<{ dependantPlayerId: number; marketId: number }> = [];
-  filteredMarketDependantIds: Array<{ dependantPlayerId: number; marketId: number }> = [];
+  marketDependantIds: Array<{ dependantPlayerId: number; marketId: number; bidDeadline: number | null }> = [];
+  filteredMarketDependantIds: typeof this.marketDependantIds = [];
   marketSearchTerm = '';
   marketPositionFilter = 'all';
   marketSortOption: 'nameAsc' | 'nameDesc' | 'scoreDesc' | 'scoreAsc' = 'nameAsc';
@@ -77,7 +78,7 @@ export class InsideTournamentComponent implements OnInit {
   participantSquadId: number | null = null;
   participantCaptainRealPlayerId: number | null = null;
 
-  private tournamentId: number | null = null;
+  tournamentId: number | null = null;
   tournamentLeagueId: number | null = null;
   private allParticipantSquads: any[] = [];
   private allRealPlayers: any[] = [];
@@ -93,12 +94,20 @@ export class InsideTournamentComponent implements OnInit {
   playerClauseByDependantId = new Map<number, any>();
   visibleNegotiations: any[] = [];
   showAcceptedNegotiations = false;
+  negotiationActionError = '';
+  readonly pendingNegotiationActions = new Set<number>();
   showNegotiationAmountModal = false;
   negotiationForAmountEdit: any = null;
   negotiationAmountInput = 0;
   negotiationAmountError = '';
   isSavingNegotiationAmount = false;
-  private serverClockSkewMs = 0;
+  serverClockSkewMs = 0;
+  organizerOpen = false;
+  organizerBusy = false;
+  organizerError = '';
+  confirmTournamentDeletion = false;
+  nextOrganizerId: number | null = null;
+  organizerForm = { participantLimit: null as number | null, registrationOpen: true, startAllowedAt: '', registrationClosesAt: '', transferMode: 'immediate' as 'immediate' | 'deferred' };
 
   constructor(
     private readonly apiService: ApiService,
@@ -139,10 +148,113 @@ export class InsideTournamentComponent implements OnInit {
     });
   }
 
-  get isWaitingForStart(): boolean { return this.tournament?.initialDrawState === 'waiting'; }
+  /** Lobby or a draft still choosing players: squads, market and the other sections are not available yet. */
+  get isWaitingForStart(): boolean { return this.tournament?.initialDrawState === 'waiting' || this.tournament?.initialDrawState === 'drafting'; }
+
+  get isDraft(): boolean { return this.tournament?.mode === 'draft'; }
+
+  /** The draft began: organizer controls are frozen until it ends (the room keeps its own live state). */
+  onDraftStarted(): void {
+    if (this.tournament) this.tournament = { ...this.tournament, initialDrawState: 'drafting' };
+    this.organizerOpen = false;
+  }
+
+  /** The draft finished: reload everything (squads, market, points). */
+  onDraftFinished(): void {
+    this.refreshLobby();
+  }
+
+  onDraftRetired(): void {
+    this.requestCacheService.invalidateByPrefix('tournaments');
+    void this.router.navigate(['/landingPage']);
+  }
+
+  /** Retired members have read-only access; the server rejects any operation they attempt. */
+  get isRetired(): boolean { return !!this.participant?.retiredAt; }
 
   get canStartTournament(): boolean {
-    return this.isWaitingForStart && Number(this.tournament?.creatorUserId) === Number(localStorage.getItem('currentUserId'));
+    return this.isWaitingForStart && this.isOrganizer;
+  }
+
+  get isOrganizer(): boolean {
+    const creator = this.tournament?.creatorUserId;
+    return creator != null && Number(creator) === Number(localStorage.getItem('currentUserId'));
+  }
+
+  openOrganizer(): void {
+    const localInput = (value: string | null | undefined) => {
+      if (!value) return '';
+      const date = new Date(value);
+      if (!Number.isFinite(date.getTime())) return '';
+      return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    };
+    this.organizerForm = {
+      participantLimit: this.tournament?.participantLimit ?? null,
+      registrationOpen: this.tournament?.registrationOpen !== false,
+      startAllowedAt: localInput(this.tournament?.startAllowedAt),
+      registrationClosesAt: localInput(this.tournament?.registrationClosesAt),
+      transferMode: this.tournament?.transferMode === 'deferred' ? 'deferred' : 'immediate',
+    };
+    this.organizerError = '';
+    this.confirmTournamentDeletion = false;
+    this.nextOrganizerId = null;
+    this.organizerOpen = true;
+  }
+
+  saveOrganizerSettings(): void {
+    if (!this.isOrganizer || this.organizerBusy) return;
+    const { participantLimit, registrationOpen, startAllowedAt, registrationClosesAt, transferMode } = this.organizerForm;
+    this.organizerError = '';
+    if ([startAllowedAt, registrationClosesAt].some(value => value && !Number.isFinite(new Date(value).getTime()))) {
+      this.organizerError = 'Ingresá una fecha y hora válidas.';
+      return;
+    }
+    this.organizerBusy = true;
+    this.apiService.saveTournamentSettings(this.tournamentId!, {
+      participantLimit, registrationOpen,
+      startAllowedAt: this.isWaitingForStart ? (startAllowedAt ? new Date(startAllowedAt).toISOString() : null) : undefined,
+      registrationClosesAt: registrationClosesAt ? new Date(registrationClosesAt).toISOString() : null,
+      // The transfer mode can only change before the start (same rule as the backend).
+      ...(this.isWaitingForStart ? { transferMode } : {}),
+    }).subscribe({
+      next: response => {
+        this.tournament = { ...this.tournament, ...response.data };
+        this.requestCacheService.invalidateByPrefix('tournaments');
+        this.organizerBusy = false;
+        this.organizerOpen = false;
+        this.notice = 'Configuración del torneo guardada.';
+      },
+      error: error => { this.organizerBusy = false; this.organizerError = error?.error?.message ?? 'No se pudo guardar.'; },
+    });
+  }
+
+  delegateOrganization(): void {
+    if (!this.isOrganizer || this.organizerBusy || !this.nextOrganizerId) return;
+    this.organizerBusy = true;
+    this.organizerError = '';
+    this.apiService.changeTournamentOrganizer(this.tournamentId!, this.nextOrganizerId).subscribe({
+      next: response => {
+        this.tournament = { ...this.tournament, ...response.data };
+        this.requestCacheService.invalidateByPrefix('tournaments');
+        this.organizerBusy = false;
+        this.organizerOpen = false;
+        this.notice = 'La organización quedó a cargo del participante elegido.';
+      },
+      error: error => { this.organizerBusy = false; this.organizerError = error?.error?.message ?? 'No se pudo delegar.'; },
+    });
+  }
+
+  deleteTournament(): void {
+    if (!this.isOrganizer || !this.confirmTournamentDeletion || this.organizerBusy) return;
+    this.organizerBusy = true;
+    this.organizerError = '';
+    this.apiService.removeTournament(this.tournamentId!).subscribe({
+      next: () => {
+        this.requestCacheService.invalidateByPrefix('tournaments');
+        void this.router.navigate(['/landingPage']);
+      },
+      error: error => { this.organizerBusy = false; this.organizerError = error?.error?.message ?? 'No se pudo eliminar.'; },
+    });
   }
 
   refreshLobby(): void {
@@ -167,7 +279,30 @@ export class InsideTournamentComponent implements OnInit {
   }
 
   get currentMatchday(): any {
-    return [...this.matchdaysForTournament].sort((a, b) => a.matchdayNumber - b.matchdayNumber).find(d => !d.closureCompletedAt && d.status !== 'cancelled');
+    const now = Date.now() + this.serverClockSkewMs;
+    return this.existingMarketEntries
+      .map(entry => this.marketMatchday(entry))
+      .filter(date => (this.bidDeadline(date) ?? 0) > now)
+      .sort((left, right) => new Date(left.startDate).getTime() - new Date(right.startDate).getTime() || left.id - right.id)[0];
+  }
+
+  private marketMatchday(entry: any): any {
+    const id = this.extractId(entry.matchday);
+    return entry.matchday && typeof entry.matchday === 'object' && entry.matchday.startDate
+      ? entry.matchday : this.matchdaysForTournament.find(date => this.extractId(date) === id);
+  }
+
+  private bidDeadline(date: any): number | null {
+    if (!date || date.closureCompletedAt || date.status === 'cancelled') return null;
+    const schedule = this.automationSchedule?.find(row => row.matchdayId === this.extractId(date));
+    if (schedule?.closureCompletedAt || schedule?.status === 'cancelled') return null;
+    const deadline = date.autoUpdateAt ?? schedule?.bidDeadline;
+    const time = deadline == null ? NaN : new Date(deadline).getTime();
+    return Number.isFinite(time) ? time : null;
+  }
+
+  get currentBidDeadline(): number | null {
+    return this.bidDeadline(this.currentMatchday);
   }
 
   get pendingNegotiations(): number {
@@ -245,6 +380,15 @@ export class InsideTournamentComponent implements OnInit {
     this.rebuildRanking();
   }
 
+  get hasShareableRanking(): boolean {
+    const date = this.matchdaysForTournament.find(row => this.extractId(row) === this.selectedRankingScope);
+    return Boolean(date?.closureCompletedAt && this.rankingRows.length);
+  }
+
+  openMatchdaySummary(): void {
+    if (this.hasShareableRanking) void this.router.navigate(['/torneo', this.tournamentId, 'resumen', this.selectedRankingScope]);
+  }
+
   goBack(): void {
     this.router.navigate(['/landingPage']);
   }
@@ -274,16 +418,18 @@ export class InsideTournamentComponent implements OnInit {
       tournaments: this.requestCacheService.getOrSet(`tournaments:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchTournaments(this.tournamentId), 60_000),
       participants: this.requestCacheService.getOrSet(`participants:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchParticipants(this.tournamentId), 20_000),
       participantSquads: this.requestCacheService.getOrSet(`participant-squads:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchParticipantSquads(this.tournamentId), 20_000),
-      realPlayers: this.requestCacheService.getOrSet('real-players', () => this.apiService.searchRealPlayers(), 120_000),
-      realTeams: this.requestCacheService.getOrSet('real-teams', () => this.apiService.searchRealTeams(), 120_000),
+      // Catalogs scoped to this tournament's league (plus players it references), not the whole database.
+      realPlayers: this.requestCacheService.getOrSet(`real-players:tournament:${this.tournamentId}`, () => this.apiService.searchRealPlayers(this.tournamentId), 120_000),
+      realTeams: this.requestCacheService.getOrSet(`real-teams:tournament:${this.tournamentId}`, () => this.apiService.searchRealTeams(this.tournamentId), 120_000),
       dependantPlayers: this.requestCacheService.getOrSet(`dependant-players:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchDependantPlayers(this.tournamentId), 20_000),
       playerClauses: this.requestCacheService.getOrSet(`player-clauses:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchPlayerClauses(this.tournamentId), 20_000),
       matchdayMarkets: this.requestCacheService.getOrSet(`matchday-markets:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchMatchdayMarkets(this.tournamentId), 20_000),
       negotiations: this.requestCacheService.getOrSet(`negotiations:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchNegotiations(this.tournamentId), 15_000),
       bids: this.requestCacheService.getOrSet(`bids:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchBids(this.tournamentId), 15_000),
-      matchdays: this.requestCacheService.getOrSet('matchdays', () => this.apiService.searchMatchdays(), 120_000),
+      matchdays: this.requestCacheService.getOrSet(`matchdays:tournament:${this.tournamentId}`, () => this.apiService.searchMatchdays(this.tournamentId), 120_000),
       participantMatchdayPoints: this.requestCacheService.getOrSet(`participant-matchday-points:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchParticipantMatchdayPoints(this.tournamentId), 20_000),
-      playerPerformances: this.requestCacheService.getOrSet('player-performances', () => this.apiService.searchPlayerPerformances(), 20_000),
+      // Ratings only change at closures/recoveries: a longer cache avoids re-downloading them on every navigation.
+      playerPerformances: this.requestCacheService.getOrSet(`player-performances:tournament:${this.tournamentId}`, () => this.apiService.searchPlayerPerformances({ tournamentId: this.tournamentId }), 300_000),
       serverTime: this.apiService.getServerTime().pipe(catchError(() => of(null))),
     }).subscribe({
       next: (response) => {
@@ -473,8 +619,14 @@ export class InsideTournamentComponent implements OnInit {
   }
 
   private rebuildMarketFromDatabase(): void {
+    const dependantById = new Map(this.allDependantPlayers.map(player => [this.extractId(player), player]));
     this.marketDependantIds = this.existingMarketEntries.flatMap((entry: any) => {
       const marketId = this.extractId(entry) ?? 0;
+      const bidDeadline = this.bidDeadline(this.marketMatchday(entry));
+      const canBid = bidDeadline !== null && bidDeadline > Date.now() + this.serverClockSkewMs;
+      const cancellable = new Set(this.bids
+        .filter(bid => bid.status === 'active' && this.extractId(bid.matchdayMarket) === marketId && this.extractId(bid.participant) === this.loggedParticipantId)
+        .map(bid => this.extractId(bid.realPlayer)));
       const dependantIds = this.normalizeDependantIdCollection(
         entry.dependantPlayerIds
         ?? entry.dependant_player_ids
@@ -487,9 +639,10 @@ export class InsideTournamentComponent implements OnInit {
         ?? entry.dependantPlayer
         ?? entry.dependant_player
       );
-      return dependantIds.map(depId => ({
+      return dependantIds.filter(depId => canBid || cancellable.has(this.extractDependantRealPlayerId(dependantById.get(depId)))).map(depId => ({
         dependantPlayerId: depId,
         marketId,
+        bidDeadline,
       }));
     });
     this.applyMarketFilters();
@@ -603,27 +756,11 @@ export class InsideTournamentComponent implements OnInit {
   }
 
   private rebuildRanking(): void {
-    const tournamentParticipants = [this.participant, ...this.rivals].filter(p => p && !p.retiredAt);
-
-    if (tournamentParticipants.length === 0 && this.participant) {
-      this.rankingRows = [{ participantName: this.participantName, points: Number(this.participant?.totalScore ?? 0) }];
-      return;
-    }
-
-    if (this.selectedRankingScope === 'total') {
-      this.rankingRows = tournamentParticipants
-        .map((participant) => ({
-          participantName: this.resolveParticipantName(participant),
-          points: Number(participant?.totalScore ?? 0),
-        }))
-        .sort((a, b) => b.points - a.points);
-      return;
-    }
-
+    const participants = [this.participant, ...this.rivals].filter(Boolean);
     const selectedMatchdayId = Number(this.selectedRankingScope);
-
-    if (!Number.isFinite(selectedMatchdayId) || selectedMatchdayId <= 0) {
-      this.rankingRows = tournamentParticipants
+    if (this.selectedRankingScope === 'total' || !Number.isSafeInteger(selectedMatchdayId) || selectedMatchdayId <= 0) {
+      this.rankingRows = participants
+        .filter(participant => !participant.retiredAt)
         .map((participant) => ({
           participantName: this.resolveParticipantName(participant),
           points: Number(participant?.totalScore ?? 0),
@@ -632,17 +769,12 @@ export class InsideTournamentComponent implements OnInit {
       return;
     }
 
-    this.rankingRows = tournamentParticipants
-      .map((participant) => {
-        const participantId = this.extractId(participant);
-        const row = this.allParticipantPoints.find((points) =>
-          this.extractId(points.participant) === participantId && this.extractId(points.matchday) === selectedMatchdayId
-        );
-
-        return {
-          participantName: this.resolveParticipantName(participant),
-          points: Number(row?.matchdayPoints ?? 0),
-        };
+    const participantsById = new Map(participants.map(participant => [this.extractId(participant), participant]));
+    this.rankingRows = this.allParticipantPoints
+      .filter(row => this.extractId(row.matchday) === selectedMatchdayId)
+      .map(row => {
+        const participant = participantsById.get(this.extractId(row.participant)) ?? row.participant;
+        return { participantName: this.resolveParticipantName(participant), points: Number(row.matchdayPoints) };
       })
       .sort((a, b) => b.points - a.points);
   }
@@ -695,6 +827,11 @@ export class InsideTournamentComponent implements OnInit {
     return this.getNegotiationAcceptHint(negotiation) === null;
   }
 
+  isNegotiationActionPending(negotiation: any): boolean {
+    const id = this.extractId(negotiation);
+    return id !== null && this.pendingNegotiationActions.has(id);
+  }
+
   getNegotiationAcceptHint(negotiation: any): string | null {
     if (!this.canRespondToNegotiation(negotiation)) return null;
 
@@ -705,8 +842,8 @@ export class InsideTournamentComponent implements OnInit {
 
     if (!Number.isFinite(amount) || amount <= 0) return 'La negociación no tiene un monto válido.';
 
-    if (buyerId === this.loggedParticipantId && amount > buyerAvailable) {
-      return `No se puede aceptar: la oferta debe ser menor al disponible del comprador ($${buyerAvailable.toLocaleString('es-AR')}).`;
+    if (buyerId === this.loggedParticipantId && amount - Number(negotiation?.reservedAmount ?? 0) > buyerAvailable) {
+      return `No se puede aceptar: el monto supera tu disponible ($${buyerAvailable.toLocaleString('es-AR')}).`;
     }
 
     return null;
@@ -771,8 +908,8 @@ export class InsideTournamentComponent implements OnInit {
 
     const buyerAvailable = Number(buyer?.availableMoney ?? 0);
 
-    if (buyerId === this.loggedParticipantId && nextAmount > buyerAvailable) {
-      this.negotiationAmountError = `El nuevo monto debe ser menor al availableMoney del comprador ($${buyerAvailable.toLocaleString('es-AR')}).`;
+    if (buyerId === this.loggedParticipantId && nextAmount - Number(negotiation?.reservedAmount ?? 0) > buyerAvailable) {
+      this.negotiationAmountError = `El monto supera tu disponible ($${buyerAvailable.toLocaleString('es-AR')}).`;
       return;
     }
     this.isSavingNegotiationAmount = true;
@@ -796,20 +933,9 @@ export class InsideTournamentComponent implements OnInit {
   }
 
   acceptNegotiation(negotiation: any): void {
-    if (!this.canAcceptNegotiation(negotiation)) return;
-
-    const buyerId = this.extractId(negotiation?.buyerParticipant) ?? 0;
-    const amount = Number(negotiation?.agreedAmount ?? 0);
-
-    const buyer = this.participantById.get(buyerId);
-    if (!buyer) return;
-
-    const buyerAvailable = Number(buyer?.availableMoney ?? 0);
-    if (buyerId === this.loggedParticipantId && amount > buyerAvailable) return;
-
-    this.apiService.acceptNegotiation(this.extractId(negotiation)!).subscribe({
-      next: () => this.refreshTournamentState('negotiation'),
-    });
+    if (this.canRespondToNegotiation(negotiation) && this.canAcceptNegotiation(negotiation)) {
+      this.submitNegotiationAction(negotiation, 'accept');
+    }
   }
 
   onRivalListUpdated(): void {
@@ -817,8 +943,27 @@ export class InsideTournamentComponent implements OnInit {
   }
 
   private rollbackNegotiationAndDelete(negotiation: any): void {
-    this.apiService.removeNegotiation(this.extractId(negotiation)!).subscribe({
-      next: () => this.refreshTournamentState('negotiation'),
+    this.submitNegotiationAction(negotiation, 'remove');
+  }
+
+  private submitNegotiationAction(negotiation: any, action: 'accept' | 'remove'): void {
+    const id = this.extractId(negotiation);
+    if (!id || this.pendingNegotiationActions.has(id)) return;
+    this.negotiationActionError = '';
+    this.pendingNegotiationActions.add(id);
+    const request = action === 'accept' ? this.apiService.acceptNegotiation(id) : this.apiService.removeNegotiation(id);
+    request.subscribe({
+      next: response => {
+        this.pendingNegotiationActions.delete(id);
+        if (action === 'accept' && this.tournament?.transferMode === 'deferred' && !response?.data?.effectiveDate) {
+          this.notice = 'Transferencia confirmada. Se aplicará al cierre de la fecha.';
+        }
+        this.refreshTournamentState('negotiation');
+      },
+      error: error => {
+        this.pendingNegotiationActions.delete(id);
+        this.negotiationActionError = error?.error?.message ?? 'No se pudo completar la acción. Volvé a intentar.';
+      },
     });
   }
 
@@ -848,6 +993,7 @@ export class InsideTournamentComponent implements OnInit {
     this.requestCacheService.invalidateByPrefix('player-clauses');
 
     forkJoin({
+      automationSchedule: this.apiService.getTournamentMatchdayAutomationSchedule({ tournamentId: this.tournamentId! }).pipe(catchError(() => of(null))),
       participants: this.requestCacheService.getOrSet(`participants:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchParticipants(this.tournamentId), 20_000),
       participantSquads: this.requestCacheService.getOrSet(`participant-squads:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchParticipantSquads(this.tournamentId), 20_000),
       dependantPlayers: this.requestCacheService.getOrSet(`dependant-players:${localStorage.getItem("currentUserId")}:${this.tournamentId}`, () => this.apiService.searchDependantPlayers(this.tournamentId), 20_000),
@@ -859,6 +1005,7 @@ export class InsideTournamentComponent implements OnInit {
       realPlayerLeagueValues: this.getLeagueValuesRequest$(),
     }).subscribe({
       next: (response) => {
+        this.automationSchedule = response.automationSchedule?.data ?? null;
         const currentUserId = Number(localStorage.getItem('currentUserId'));
         const tournamentParticipants = response.participants.data.filter((item: any) => this.extractTournamentId(item) === this.tournamentId);
 
@@ -910,14 +1057,17 @@ export class InsideTournamentComponent implements OnInit {
       }
     }
 
+    // One pass over performances instead of filtering them again for every player.
+    const scoreByPlayer = new Map<number, number>();
+    for (const perf of this.allPlayerPerformances as any[]) {
+      const id = this.extractId(perf?.realPlayer ?? perf?.real_player ?? perf?.realPlayerId ?? perf?.real_player_id);
+      if (id) scoreByPlayer.set(id, (scoreByPlayer.get(id) ?? 0) + Number(perf?.pointsObtained ?? 0));
+    }
     this.realPlayerById = new Map<number, any>();
     for (const player of this.allRealPlayers) {
       const playerId = this.extractId(player);
       if (!playerId) continue;
-      const totalScore = this.allPlayerPerformances
-        .filter((perf: any) => this.extractId(perf?.realPlayer ?? perf?.real_player ?? perf?.realPlayerId ?? perf?.real_player_id) === playerId)
-        .reduce((sum: number, perf: any) => sum + Number(perf?.pointsObtained ?? 0), 0);
-      this.realPlayerById.set(playerId, { ...player, totalScore });
+      this.realPlayerById.set(playerId, { ...player, totalScore: scoreByPlayer.get(playerId) ?? 0 });
     }
 
     this.dependantByRealPlayerId = new Map<number, any>();
@@ -954,7 +1104,8 @@ export class InsideTournamentComponent implements OnInit {
       return this.isActiveNegotiationStatus(item?.status);
     });
 
-    for (const negotiation of this.visibleNegotiations) {
+    for (const negotiation of this.negotiations) {
+      if (!this.isActiveNegotiationStatus(negotiation.status)) continue;
       const sellerId = this.extractId(negotiation?.sellerParticipant);
       const buyerId = this.extractId(negotiation?.buyerParticipant);
       if (sellerId && this.participantById.has(sellerId)) {
@@ -991,7 +1142,8 @@ export class InsideTournamentComponent implements OnInit {
         ?? this.extractId(row?.real_player),
       );
       if (!Number.isFinite(realPlayerId) || realPlayerId <= 0) continue;
-      const translated = Number(row?.translatedValue ?? row?.translated_value);
+      const raw = row?.translatedValue ?? row?.translated_value;
+      const translated = typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Number(raw) : NaN;
       out[realPlayerId] = Number.isFinite(translated) ? translated : null;
     }
 

@@ -1,22 +1,97 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
-:root {
-  --bg-0: #03111c;
-  --bg-1: #05192a;
-  --bg-2: #0b2638;
-  --card: #0d2537;
-  --card-2: #102b40;
-  --border: rgba(74, 129, 158, 0.28);
-  --text-1: #e7f3ff;
-  --text-2: #93b2c9;
-  --accent: #17cfd1;
-  --accent-2: #0bb6bf;
-  --ok: #24c89a;
-  --warn: #f0c040;
-  --danger: #ff6a84;
-  --radius: 14px;
-  --shadow: 0 12px 28px rgba(0, 0, 0, 0.38);
+/*
+ * Paleta MP072
+ *   Palladian #EEE9DF · Oatmeal #C9C1B1 · Blue Fantastic #2C3B4D
+ *   Burning Flame #FFB162 · Truffle Trouble #A35139 · Abyssal Anchorfish Blue #1B2632
+ * Modo claro: Palladian / Oatmeal con texto Abyssal y acentos Truffle.
+ * Modo oscuro: Abyssal / Blue Fantastic con texto Palladian y acentos Burning Flame.
+ * El modo sigue la preferencia del sistema; `data-theme="light|dark"` en <html> lo fuerza.
+ */
+@mixin light-theme {
+  color-scheme: light;
+  --bg-0: #eee9df;
+  --bg-1: #e7e1d5;
+  --bg-2: #ddd6c8;
+  --card: #f6f3ed;
+  --card-2: #efeae1;
+  --surface-2: #e6e0d4;
+  --surface-3: #c9c1b1;
+  --input-bg: #fbf9f5;
+  --nav-bg: #e2dccf;
+  --border: rgba(44, 59, 77, 0.16);
+  --border-strong: rgba(44, 59, 77, 0.34);
+  --text-1: #1b2632;
+  --text-2: #4a5665;
+  --accent: #a35139;
+  --accent-2: #ffb162;
+  --fill-1: #ffb162;
+  --fill-2: #f29b52;
+  --on-accent: #1b2632;
+  --ok: #3f7a58;
+  --warn: #9a5c12;
+  --danger: #9b2c2c;
+  --danger-2: #7a2222;
+  --on-danger: #eee9df;
+  --focus: #a35139;
+  --overlay: rgba(27, 38, 50, 0.55);
+  --shadow-ink: #1b2632;
+  --knob-1: #ffffff;
+  --knob-2: #eee9df;
+  --shadow: 0 12px 28px rgba(27, 38, 50, 0.12);
+  --glow-1: rgba(255, 177, 98, 0.22);
+  --glow-2: rgba(163, 81, 57, 0.14);
 }
+
+@mixin dark-theme {
+  color-scheme: dark;
+  --bg-0: #1b2632;
+  --bg-1: #18212b;
+  --bg-2: #223040;
+  --card: #2c3b4d;
+  --card-2: #263446;
+  --surface-2: #233142;
+  --surface-3: #34465b;
+  --input-bg: #1b2632;
+  --nav-bg: #16202a;
+  --border: rgba(201, 193, 177, 0.16);
+  --border-strong: rgba(201, 193, 177, 0.34);
+  --text-1: #eee9df;
+  --text-2: #c9c1b1;
+  --accent: #ffb162;
+  --accent-2: #a35139;
+  --fill-1: #ffb162;
+  --fill-2: #f29b52;
+  --on-accent: #1b2632;
+  --ok: #8fcfa6;
+  --warn: #ffb162;
+  --danger: #e8836a;
+  --danger-2: #d0705a;
+  --on-danger: #1b2632;
+  --focus: #ffb162;
+  --overlay: rgba(10, 14, 19, 0.72);
+  --shadow-ink: #000000;
+  --knob-1: #eee9df;
+  --knob-2: #c9c1b1;
+  --shadow: 0 12px 28px rgba(0, 0, 0, 0.4);
+  --glow-1: rgba(163, 81, 57, 0.28);
+  --glow-2: rgba(255, 177, 98, 0.12);
+}
+
+:root {
+  --radius: 14px;
+  /* Elements drawn over the pitch image keep the dark chip in both modes. */
+  --pitch-chip-bg: rgba(27, 38, 50, 0.94);
+  --pitch-chip-text: #eee9df;
+  @include light-theme;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root { @include dark-theme; }
+}
+
+:root[data-theme='light'] { @include light-theme; }
+:root[data-theme='dark'] { @include dark-theme; }
 
 * {
   box-sizing: border-box;
@@ -32,9 +107,10 @@ body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
   color: var(--text-1);
   background:
-    radial-gradient(circle at 12% -10%, rgba(23, 207, 209, 0.22), transparent 40%),
-    radial-gradient(circle at 85% 0%, rgba(9, 77, 146, 0.2), transparent 42%),
-    linear-gradient(160deg, var(--bg-1) 0%, var(--bg-0) 50%, #020b14 100%);
+    radial-gradient(circle at 0% 100%, var(--glow-1), transparent 45%),
+    radial-gradient(circle at 100% 0%, var(--glow-2), transparent 40%),
+    linear-gradient(160deg, var(--bg-1) 0%, var(--bg-0) 60%, var(--bg-2) 100%);
+  background-attachment: fixed;
 }
 
 button,
@@ -42,4 +118,13 @@ input,
 select,
 textarea {
   font-family: inherit;
+}
+
+a {
+  color: var(--accent);
+}
+
+::selection {
+  background: var(--fill-1);
+  color: var(--on-accent);
 }
