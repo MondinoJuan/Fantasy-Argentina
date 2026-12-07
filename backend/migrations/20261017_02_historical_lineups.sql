@@ -9,8 +9,8 @@ ALTER TABLE participant_squad MODIFY history_source_key VARCHAR(255) NOT NULL,
   ADD UNIQUE KEY participant_squad_history_source_key_unique (history_source_key);
 
 CREATE TABLE squad_revision (
-  id INT NOT NULL AUTO_INCREMENT,
-  participant_id INT NOT NULL,
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  participant_id INT UNSIGNED NOT NULL,
   source_key VARCHAR(255) NOT NULL,
   effective_at DATETIME(3) NOT NULL,
   acquired_at DATETIME(3) NOT NULL,
@@ -26,11 +26,11 @@ CREATE TABLE squad_revision (
 ) ENGINE=InnoDB;
 
 CREATE TABLE matchday_lineup (
-  id INT NOT NULL AUTO_INCREMENT,
-  participant_id INT NOT NULL,
-  matchday_id INT NOT NULL,
-  match_id INT NULL,
-  source_revision_id INT NULL,
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  participant_id INT UNSIGNED NOT NULL,
+  matchday_id INT UNSIGNED NOT NULL,
+  match_id INT UNSIGNED NULL,
+  source_revision_id INT UNSIGNED NULL,
   scope_key VARCHAR(255) NOT NULL,
   cutoff_at DATETIME(3) NOT NULL,
   allow_changes_during_matchday TINYINT(1) NOT NULL DEFAULT 0,

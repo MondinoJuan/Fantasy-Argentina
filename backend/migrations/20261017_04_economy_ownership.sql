@@ -52,8 +52,8 @@ ALTER TABLE `transaction`
  ADD CONSTRAINT transaction_destination_account_fk FOREIGN KEY (destination_participant_id) REFERENCES participant(id) ON DELETE SET NULL;
 
 CREATE TABLE player_ownership (
- id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
- tournament_id INT NOT NULL, real_player_id INT NOT NULL, owner_id INT NULL,
+ id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ tournament_id INT UNSIGNED NOT NULL, real_player_id INT UNSIGNED NOT NULL, owner_id INT UNSIGNED NULL,
  changed_at DATETIME NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
  UNIQUE KEY player_ownership_tournament_player_unique (tournament_id, real_player_id),
  KEY player_ownership_owner_index (owner_id),
@@ -63,8 +63,8 @@ CREATE TABLE player_ownership (
  CONSTRAINT player_ownership_same_tournament_fk FOREIGN KEY (owner_id, tournament_id) REFERENCES participant(id, tournament_id) ON DELETE RESTRICT
 );
 CREATE TABLE ownership_movement (
- id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
- ownership_id INT NOT NULL, previous_owner_id INT NULL, next_owner_id INT NULL,
+ id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ ownership_id INT UNSIGNED NOT NULL, previous_owner_id INT UNSIGNED NULL, next_owner_id INT UNSIGNED NULL,
  reason VARCHAR(255) NOT NULL, occurred_at DATETIME NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
  CONSTRAINT ownership_movement_ownership_fk FOREIGN KEY (ownership_id) REFERENCES player_ownership(id) ON DELETE CASCADE,
  CONSTRAINT ownership_movement_previous_fk FOREIGN KEY (previous_owner_id) REFERENCES participant(id) ON DELETE SET NULL,

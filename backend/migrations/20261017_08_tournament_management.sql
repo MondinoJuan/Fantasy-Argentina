@@ -6,13 +6,13 @@ ALTER TABLE tournament
   ADD registration_open TINYINT(1) NOT NULL DEFAULT 1;
 
 CREATE TABLE pending_transfer (
-  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  tournament_id INT NOT NULL,
-  matchday_id INT NOT NULL,
-  buyer_id INT NOT NULL,
-  seller_id INT NOT NULL,
-  real_player_id INT NOT NULL,
-  negotiation_id INT NULL,
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  tournament_id INT UNSIGNED NOT NULL,
+  matchday_id INT UNSIGNED NOT NULL,
+  buyer_id INT UNSIGNED NOT NULL,
+  seller_id INT UNSIGNED NOT NULL,
+  real_player_id INT UNSIGNED NOT NULL,
+  negotiation_id INT UNSIGNED NULL,
   amount DOUBLE NOT NULL,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,

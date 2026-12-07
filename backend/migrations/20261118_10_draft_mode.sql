@@ -7,12 +7,12 @@ ALTER TABLE tournament
 ALTER TABLE participant ADD ready_at DATETIME NULL;
 
 CREATE TABLE draft_pick (
-  id INT NOT NULL AUTO_INCREMENT,
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,
-  tournament_id INT NOT NULL,
-  participant_id INT NOT NULL,
-  real_player_id INT NULL,
+  tournament_id INT UNSIGNED NOT NULL,
+  participant_id INT UNSIGNED NOT NULL,
+  real_player_id INT UNSIGNED NULL,
   pick_number INT NOT NULL,
   phase VARCHAR(16) NOT NULL,
   skipped TINYINT(1) NOT NULL DEFAULT 0,
