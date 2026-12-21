@@ -65,6 +65,7 @@ export async function authorizeGameRequest(
   const [resource, idPart, action] = path.toLowerCase().split('/').filter(Boolean);
   if (actor.type === 'SUPERADMIN' || resource === 'users' || resource === 'time') return body;
   if (resource === 'external') deny(); // Includes GET endpoints that consume provider quota.
+  if (resource === 'admin') deny(); // Operational tools (scheduler) are superadmin only.
 
   async function get(kind: string, rawId: any) {
     const item = await store.get(kind, entityId(rawId));

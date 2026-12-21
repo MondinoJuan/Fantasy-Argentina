@@ -150,6 +150,14 @@ test('provider endpoints require an admin, including GET endpoints', async () =>
   assert.deepEqual(await fixture().run(alice, 'GET', '/real-players'), {});
 });
 
+test('scheduler administration is superadmin only, including reads', async () => {
+  for (const [method, path] of [['GET', '/admin/scheduler'], ['GET', '/admin/scheduler/jobs'], ['POST', '/admin/scheduler/pause'],
+    ['POST', '/admin/scheduler/jobs/1/run'], ['PATCH', '/admin/scheduler/jobs/1'], ['POST', '/ADMIN/scheduler/seed']]) {
+    await assert.rejects(fixture().run(alice, method, path), forbidden, path);
+  }
+  assert.deepEqual(await fixture().run(admin, 'POST', '/admin/scheduler/pause'), {});
+});
+
 test('members can read their tournament; outsiders and malformed IDs are rejected', async () => {
   const { run } = fixture();
   await run(alice, 'GET', '/tournaments/100');

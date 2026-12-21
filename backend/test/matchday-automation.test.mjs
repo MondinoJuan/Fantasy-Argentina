@@ -575,3 +575,34 @@ test('a date still closing after the first tournament started keeps its normal c
   assert.equal(f.date.closureCompletedAt ?? null, null);
   assert.equal(f.tables.get('MatchdayAutomationJob').filter(j => j.step === 'matchday_closure').length, 1);
 });
+
+test('superadmin controls: pause skips automatic runs, cancel survives seeding, run-now executes one job', async () => {
+  const f = schedulerFixture(); f.addMatch({});
+  await scheduler.seedMatchdayJobs();
+  const job = f.tables.get('MatchdayAutomationJob').find(j => j.step === 'matchday_closure');
+  assert.ok(job);
+
+  scheduler.setSchedulerPaused(true);
+  assert.equal(await scheduler.processDueMatchdayJobs(), null);
+  assert.equal(job.status, 'pending');
+  assert.deepEqual(f.apiEvents, []);
+  scheduler.setSchedulerPaused(false);
+
+  await scheduler.setAutomationJobCancelled(job.id, true);
+  await scheduler.seedMatchdayJobs();
+  assert.equal(job.status, 'cancelled');
+  await scheduler.processDueMatchdayJobs();
+  assert.deepEqual(f.apiEvents, [], 'cancelled jobs are never processed');
+  await assert.rejects(scheduler.runAutomationJobNow(job.id), /cancelled/);
+
+  await scheduler.setAutomationJobCancelled(job.id, false);
+  const future = hoursAfter(new Date(), 12);
+  await scheduler.rescheduleAutomationJob(job.id, future);
+  assert.equal(job.runAt.getTime(), future.getTime());
+
+  const result = await scheduler.runAutomationJobNow(job.id);
+  assert.equal(result.outcome, 'completed');
+  assert.equal(job.status, 'completed');
+  assert.deepEqual(f.apiEvents.map(e => e[0]), ['status', 'ratings', 'commit']);
+  await assert.rejects(scheduler.rescheduleAutomationJob(job.id, future), /completed/);
+});

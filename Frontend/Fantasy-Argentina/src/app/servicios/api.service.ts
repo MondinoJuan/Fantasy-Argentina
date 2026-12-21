@@ -206,6 +206,26 @@ export interface SyncLeagueKnockoutStageJob {
   result: any | null;
 }
 
+export interface SchedulerRunInfo { startedAt: string | null; finishedAt: string | null; error: string | null; summary?: { claimed: number; completed: number; rescheduled: number; failed: number } }
+export interface SchedulerRuntime {
+  enabled: boolean; started: boolean; paused: boolean; pausedAt: string | null; startedAt: string | null;
+  seeding: boolean; processing: boolean; seedIntervalMs: number; processIntervalMs: number; errorRetryHours: number; timingPolicy: string;
+  lastSeed: SchedulerRunInfo; lastProcess: SchedulerRunInfo; serverTime: string;
+}
+export type SchedulerJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+export interface SchedulerJob {
+  id: number; step: 'matchday_closure' | 'postponed_match_sum' | 'postponed_recheck'; status: SchedulerJobStatus;
+  runAt: string; attempts: number; lastError: string | null; idempotencyKey: string; payload: Record<string, unknown> | null;
+  leaseUntil: string | null; startedAt: string | null; finishedAt: string | null; createdAt: string | null; updatedAt: string | null;
+  league: { id: number | null; name: string | null; idEnApi: number | null } | null;
+  matchday: { id: number | null; season: string | null; matchdayNumber: number | null; status: string | null; closureCompletedAt: string | null } | null;
+  match: { id: number | null; homeTeam: string | null; awayTeam: string | null; startDateTime: string | null; status: string | null } | null;
+}
+export interface SchedulerStatus {
+  runtime: SchedulerRuntime; counts: Record<SchedulerJobStatus, number>; overdue: number; withErrors: number; activeLeagues: number;
+  nextJob: SchedulerJob | null;
+}
+
 @Injectable({
   providedIn: 'root'
 })
@@ -363,7 +383,10 @@ export class ApiService {
   removeMatchday(id: number | string) { return this.http.delete<responseMatchdayI>(`${this.url}/matchdays/${id}`); }
 
   // Matches
-  searchGameMatches() { return this.http.get<gameMatchCollectionI>(`${this.url}/matches`); }
+  searchGameMatches(filters: { matchdayId?: number; leagueId?: number } = {}) {
+    const params = Object.entries(filters).filter(([, value]) => Number(value) > 0).map(([key, value]) => `${key}=${value}`);
+    return this.http.get<gameMatchCollectionI>(`${this.url}/matches${params.length ? '?' + params.join('&') : ''}`);
+  }
   searchGameMatchById(id: number | string) { return this.http.get<responseGameMatchI>(`${this.url}/matches/${id}`); }
   postGameMatch(match: addGameMatchI) { return this.http.post<responseGameMatchI>(`${this.url}/matches`, match); }
   updateGameMatch(match: gameMatchI) { return this.http.put<responseGameMatchI>(`${this.url}/matches/${match.id}`, match); }
@@ -594,6 +617,34 @@ export class ApiService {
     const query = params.length > 0 ? `?${params.join('&')}` : '';
     return this.http.get<any>(`${this.url}/tournaments/matchday-automation-schedule${query}`);
   }
+
+  // ---------------------------------------------------------------- scheduler (superadmin)
+  getSchedulerStatus() {
+    return this.http.get<{ message: string; data: SchedulerStatus }>(`${this.url}/admin/scheduler`);
+  }
+
+  getSchedulerJobs(filters: { status?: string; step?: string; leagueId?: number | null; limit?: number; offset?: number } = {}) {
+    const params: string[] = [];
+    for (const [key, value] of Object.entries(filters)) {
+      if (value !== undefined && value !== null && value !== '') params.push(`${key}=${encodeURIComponent(String(value))}`);
+    }
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    return this.http.get<{ message: string; data: { total: number; limit: number; offset: number; jobs: SchedulerJob[] } }>(`${this.url}/admin/scheduler/jobs${query}`);
+  }
+
+  setSchedulerPaused(paused: boolean) {
+    return this.http.post<{ message: string; data: SchedulerRuntime }>(`${this.url}/admin/scheduler/${paused ? 'pause' : 'resume'}`, {});
+  }
+
+  runSchedulerSeed() { return this.http.post<{ message: string; data: any }>(`${this.url}/admin/scheduler/seed`, {}); }
+  runSchedulerDueJobs() { return this.http.post<{ message: string; data: any }>(`${this.url}/admin/scheduler/process`, {}); }
+  ensureSchedulerMarkets(leagueId?: number | null) {
+    return this.http.post<{ message: string; data: any }>(`${this.url}/admin/scheduler/markets`, leagueId ? { leagueId } : {});
+  }
+  runSchedulerJob(id: number) { return this.http.post<{ message: string; data: { outcome: string; job: SchedulerJob | null } }>(`${this.url}/admin/scheduler/jobs/${id}/run`, {}); }
+  rescheduleSchedulerJob(id: number, runAt: string) { return this.http.patch<{ message: string; data: SchedulerJob }>(`${this.url}/admin/scheduler/jobs/${id}`, { runAt }); }
+  cancelSchedulerJob(id: number) { return this.http.post<{ message: string; data: SchedulerJob }>(`${this.url}/admin/scheduler/jobs/${id}/cancel`, {}); }
+  reactivateSchedulerJob(id: number) { return this.http.post<{ message: string; data: SchedulerJob }>(`${this.url}/admin/scheduler/jobs/${id}/reactivate`, {}); }
 
   /** Fixture persisted in the local database; available to every signed-in user. */
   getLocalFixture(filters: { leagueId?: number | string; competitionId?: number | string }) {

@@ -14,25 +14,36 @@ import {
 } from '../../servicios/api.service';
 import { AuthService } from '../../servicios/auth.service';
 import { EditEntitiesComponent } from './edit-entities.component';
+import { SchedulerAdminComponent } from './scheduler-admin.component';
+import { EntityPickerComponent, PickerOption } from '../../components/entity-picker/entity-picker.component';
+import {
+  OPTIONAL_FIELDS, PICKER_FIELDS, PickerFieldConfig, PickerKind, leagueOptions, matchOptions, matchdayOptions, sportOptions, ultSeasonOptions,
+} from './superadmin-pickers';
 
 import { ActionField, SuperadminAction, SUPERADMIN_ACTION_CONFIG, SUPERADMIN_FIELD_LABELS } from './superadmin-actions.config';
 
 @Component({
   selector: 'app-superadmin-menu',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, JsonPipe, EditEntitiesComponent],
+  imports: [CommonModule, ReactiveFormsModule, JsonPipe, EditEntitiesComponent, SchedulerAdminComponent, EntityPickerComponent],
   templateUrl: './superadmin-menu.component.html',
   styleUrl: './superadmin-menu.component.scss'
 })
 export class SuperadminMenuComponent {
   readonly actionForm;
+  activeTab: 'actions' | 'scheduler' = 'actions';
   currentAction: SuperadminAction | null = null;
   isLoading = false;
   errorMessage = '';
   successMessage = '';
   result: any = null;
-  rankingDates: Array<{ id: number; competitionId: number; season: string; round: number }> = [];
-  loadingRankingDates = false;
+  /** Persisted catalogs used by the form selectors (read from the local database only). */
+  private catalogs = { leagues: [] as any[], ultSeasons: [] as any[], sports: [] as any[], matchdays: [] as any[] };
+  private matchesByMatchday = new Map<number, any[]>();
+  catalogsLoading = false;
+  catalogsLoaded = false;
+  matchesLoading = false;
+  pickerOptions: Record<PickerKind, PickerOption[]> = { leagueApi: [], leagueDb: [], ultSeason: [], matchday: [], match: [], sport: [] };
   readonly actionConfig = SUPERADMIN_ACTION_CONFIG;
   readonly fieldLabels = SUPERADMIN_FIELD_LABELS;
 
@@ -60,12 +71,12 @@ export class SuperadminMenuComponent {
     private readonly router: Router,
   ) {
     this.actionForm = this.fb.group({
-      sportId: [1, [Validators.required, Validators.min(1)]],
-      competitionId: [72, [Validators.required, Validators.min(1)]],
-      seasonId: [0, [Validators.required, Validators.min(1)]],
-      leagueId: [1, [Validators.required, Validators.min(1)]],
-      leagueIdEnApi: [72, [Validators.required, Validators.min(1)]],
-      idEnApi: [72, [Validators.required, Validators.min(1)]],
+      sportId: [null as number | null, [Validators.required, Validators.min(1)]],
+      competitionId: [null as number | null, [Validators.required, Validators.min(1)]],
+      seasonId: [null as number | null, [Validators.required, Validators.min(1)]],
+      leagueId: [null as number | null, [Validators.required, Validators.min(1)]],
+      leagueIdEnApi: [null as number | null, [Validators.required, Validators.min(1)]],
+      idEnApi: [null as number | null, [Validators.required, Validators.min(1)]],
       country: [''],
       kncokoutStage: [false],
       competitionFormat: ['league_only', Validators.required],
@@ -77,7 +88,8 @@ export class SuperadminMenuComponent {
       teamIdEnApi: [0, [Validators.min(1)]],
       matchdayNumber: [1, [Validators.required, Validators.min(1)]],
       matchdayId: [null as number | null, [Validators.required, Validators.min(1)]],
-      gameMatchId: [null],
+      matchdayRef: [null as number | null],
+      gameMatchId: [null as number | null],
       season: [''],
       limiteMin: [500000, [Validators.required]],
       limiteMax: [15000000, [Validators.required]],
@@ -89,27 +101,139 @@ export class SuperadminMenuComponent {
     this.errorMessage = '';
     this.successMessage = '';
     this.result = null;
-    if (action === 'rankingsByDate') {
-      this.actionForm.controls.matchdayId.reset();
-      this.loadingRankingDates = true;
-      forkJoin({ dates: this.apiService.searchMatchdays(), leagues: this.apiService.searchLeagues() }).pipe(
-        finalize(() => this.loadingRankingDates = false),
-      ).subscribe({
-        next: ({ dates, leagues }) => {
-          const competitions = new Map(leagues.data.map(league => [league.id, Number(league.idEnApi)]));
-          this.rankingDates = dates.data.flatMap(date => {
-            const leagueId = typeof date.league === 'object' ? (date.league as { id?: number }).id : date.league;
-            const competitionId = competitions.get(leagueId);
-            return date.id && competitionId ? [{ id: date.id, competitionId, season: date.season, round: date.matchdayNumber }] : [];
-          }).sort((a, b) => b.season.localeCompare(a.season, undefined, { numeric: true }) || b.round - a.round);
-        },
-        error: () => { this.errorMessage = 'No se pudo cargar el calendario local. Ingresá el ID de fecha manualmente.'; },
-      });
+    if (this.actionConfig[action].fields.some(field => PICKER_FIELDS[field])) this.loadCatalogs();
+    else this.refreshPickerOptions();
+  }
+
+  // ------------------------------------------------------------ selectors
+
+  pickerConfig(field: ActionField): PickerFieldConfig | null {
+    return PICKER_FIELDS[field] ?? null;
+  }
+
+  isPickerLoading(kind: PickerKind): boolean {
+    return kind === 'match' ? this.matchesLoading : this.catalogsLoading;
+  }
+
+  pickerEmptyText(kind: PickerKind): string {
+    if ((kind === 'matchday' || kind === 'ultSeason') && !this.contextLeague()) return 'Elegí primero la liga';
+    if (kind === 'match' && !this.contextMatchdayId()) return 'Elegí primero la fecha';
+    const labels: Record<PickerKind, string> = {
+      leagueApi: 'No hay ligas persistidas', leagueDb: 'No hay ligas persistidas', ultSeason: 'Esta liga no tiene ultSeason persistida',
+      matchday: 'Esta liga no tiene fechas persistidas', match: 'La fecha no tiene partidos', sport: 'No hay deportes persistidos',
+    };
+    return labels[kind];
+  }
+
+  pickerPlaceholder(field: ActionField): string {
+    return field === 'gameMatchId' ? 'Toda la fecha (sin partido)' : 'Elegí una opción';
+  }
+
+  /** Reloads the catalogs every time a form opens, so newly persisted records appear without reloading the page. */
+  loadCatalogs(): void {
+    this.catalogsLoading = true;
+    this.refreshPickerOptions();
+    forkJoin({
+      leagues: this.apiService.searchLeagues(),
+      ultSeasons: this.apiService.searchUltSeasons(),
+      sports: this.apiService.searchSports(),
+      matchdays: this.apiService.searchMatchdays(),
+    }).pipe(finalize(() => { this.catalogsLoading = false; this.refreshPickerOptions(); })).subscribe({
+      next: ({ leagues, ultSeasons, sports, matchdays }) => {
+        this.catalogs = {
+          leagues: (leagues as any)?.data ?? [], ultSeasons: (ultSeasons as any)?.data ?? [],
+          sports: (sports as any)?.data ?? [], matchdays: (matchdays as any)?.data ?? [],
+        };
+        this.matchesByMatchday.clear();
+        this.catalogsLoaded = true;
+        this.loadMatchesForContext();
+      },
+      error: () => {
+        this.errorMessage = 'No se pudieron cargar los registros de la base de datos. Podés ingresar los IDs manualmente donde esté permitido.';
+      },
+    });
+  }
+
+  onPicked(field: ActionField, option: PickerOption | null): void {
+    const controls = this.actionForm.controls;
+    if (field === 'leagueId' || field === 'competitionId' || field === 'leagueIdEnApi') {
+      // Dependent selections belong to the previous league.
+      controls.matchdayId.reset(); controls.matchdayRef.reset(); controls.gameMatchId.reset(); controls.seasonId.reset();
+      if (this.currentFields.includes('matchdayRef')) { controls.matchdayNumber.reset(1); controls.season.reset(''); }
+      this.refreshPickerOptions();
+      // A league normally has a single ultSeason: preselect it.
+      if (this.currentFields.includes('seasonId') && this.pickerOptions.ultSeason.length === 1) {
+        controls.seasonId.setValue(Number(this.pickerOptions.ultSeason[0].value));
+      }
+    }
+    if (field === 'matchdayRef') {
+      const date = this.catalogs.matchdays.find(row => Number(row.id) === Number(option?.value));
+      if (date) {
+        controls.matchdayNumber.setValue(Number(date.matchdayNumber));
+        controls.season.setValue(String(date.season ?? ''));
+      }
+    }
+    if (field === 'matchdayRef' || field === 'matchdayId') {
+      controls.gameMatchId.reset();
+      this.loadMatchesForContext();
     }
   }
 
-  get rankingDatesForCompetition() {
-    return this.rankingDates.filter(date => date.competitionId === Number(this.actionForm.controls.competitionId.value));
+  private contextLeague(): any | null {
+    const fields = this.currentFields;
+    const form = this.actionForm.getRawValue();
+    if (fields.includes('leagueId')) return this.catalogs.leagues.find(league => Number(league.id) === Number(form.leagueId)) ?? null;
+    for (const key of ['competitionId', 'leagueIdEnApi'] as const) {
+      if (fields.includes(key)) return this.catalogs.leagues.find(league => Number(league.idEnApi) === Number(form[key])) ?? null;
+    }
+    return null;
+  }
+
+  private contextMatchdayId(): number | null {
+    const form = this.actionForm.getRawValue();
+    const id = Number(this.currentFields.includes('matchdayRef') ? form.matchdayRef : form.matchdayId);
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  }
+
+  private loadMatchesForContext(): void {
+    const matchdayId = this.contextMatchdayId();
+    if (!this.currentFields.includes('gameMatchId') || !matchdayId || this.matchesByMatchday.has(matchdayId)) {
+      this.refreshPickerOptions();
+      return;
+    }
+    this.matchesLoading = true;
+    this.apiService.searchGameMatches({ matchdayId }).pipe(finalize(() => { this.matchesLoading = false; this.refreshPickerOptions(); })).subscribe({
+      next: response => this.matchesByMatchday.set(matchdayId, (response as any)?.data ?? []),
+      error: () => { this.errorMessage = 'No se pudieron cargar los partidos de la fecha.'; },
+    });
+  }
+
+  /** Options are rebuilt only when their inputs change, never on every change-detection pass. */
+  private refreshPickerOptions(): void {
+    const league = this.contextLeague();
+    const leagueDbId = league ? Number(league.id) : null;
+    const matchdayId = this.contextMatchdayId();
+    this.pickerOptions = {
+      leagueApi: leagueOptions(this.catalogs.leagues, 'apiId'),
+      leagueDb: leagueOptions(this.catalogs.leagues, 'dbId'),
+      ultSeason: leagueDbId === null ? [] : ultSeasonOptions(this.catalogs.ultSeasons, this.catalogs.leagues, leagueDbId),
+      matchday: matchdayOptions(this.catalogs.matchdays, leagueDbId),
+      match: matchdayId ? matchOptions(this.matchesByMatchday.get(matchdayId) ?? []) : [],
+      sport: sportOptions(this.catalogs.sports),
+    };
+  }
+
+  /** Human list of the required fields that are still empty in the open form. */
+  private missingRequiredFields(): string[] {
+    const form = this.actionForm.getRawValue() as Record<string, unknown>;
+    return this.currentFields
+      .filter(field => !OPTIONAL_FIELDS.has(field) && (PICKER_FIELDS[field] || field === 'matchdayNumber'))
+      .filter(field => {
+        const value = Number(form[field]);
+        return !Number.isSafeInteger(value) || value < 1;
+      })
+      .map(field => this.fieldLabels[field])
+      .concat(this.currentAction === 'settleMarketByLeague' && !String(form['season'] ?? '').trim() ? [this.fieldLabels.season] : []);
   }
 
   get currentActionTitle(): string {
@@ -138,8 +262,9 @@ export class SuperadminMenuComponent {
     this.result = null;
 
     const form = this.actionForm.getRawValue();
-    if (this.currentAction === 'rankingsByDate' && (!Number.isSafeInteger(form.matchdayId) || Number(form.matchdayId) < 1)) {
-      this.errorMessage = 'Ingresá el ID local de la fecha. Podés verlo en el fixture persistido.';
+    const missing = this.missingRequiredFields();
+    if (missing.length) {
+      this.errorMessage = `Completá: ${missing.join(', ')}.`;
       return;
     }
 

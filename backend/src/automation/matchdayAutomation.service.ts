@@ -19,6 +19,19 @@ import { ensureLeagueMarkets } from '../shared/services/marketReplenishment.serv
 let schedulerStarted = false;
 let processing = false;
 let seeding = false;
+
+export interface SchedulerRunInfo { startedAt: string | null; finishedAt: string | null; error: string | null }
+export interface ProcessSummary { claimed: number; completed: number; rescheduled: number; failed: number }
+/** In-memory state of this process. The jobs themselves are persisted in MatchdayAutomationJob. */
+const runtime = {
+  // A pause lasts until it is lifted or the server restarts (MATCHDAY_AUTOMATION_ENABLED disables it permanently).
+  paused: false,
+  pausedAt: null as string | null,
+  startedAt: null as string | null,
+  lastSeed: { startedAt: null, finishedAt: null, error: null } as SchedulerRunInfo,
+  lastProcess: { startedAt: null, finishedAt: null, error: null } as SchedulerRunInfo & { summary?: ProcessSummary },
+};
+const nowIso = () => new Date().toISOString();
 const enabled = (process.env.MATCHDAY_AUTOMATION_ENABLED ?? 'true').toLowerCase() !== 'false';
 const seedIntervalMs = Math.max(60_000, Number(process.env.MATCHDAY_AUTOMATION_SEED_INTERVAL_MS) || 600_000);
 const processIntervalMs = Math.max(10_000, Number(process.env.MATCHDAY_AUTOMATION_PROCESS_INTERVAL_MS) || 60_000);
@@ -152,9 +165,10 @@ async function recoverMatch(job: MatchdayAutomationJob): Promise<Date | null> {
   return null;
 }
 
-export async function seedMatchdayJobs() {
-  if (!enabled || seeding) return;
+export async function seedMatchdayJobs(options: { force?: boolean } = {}): Promise<boolean> {
+  if (seeding || (!options.force && (!enabled || runtime.paused))) return false;
   seeding = true;
+  runtime.lastSeed = { startedAt: nowIso(), finishedAt: null, error: null };
   try {
     const em = orm.em.fork();
     const tournaments = await em.find(Tournament, { initialDrawState: { $in: [...PLAYING_DRAW_STATES] } }, { populate: ['league'] });
@@ -191,13 +205,57 @@ export async function seedMatchdayJobs() {
       // Tournaments started without an open date (off-season) get their market as soon as one opens.
       await ensureLeagueMarkets(league.id!);
     }
-  } catch (error: any) { console.error('[matchday-automation][seed]', error?.message ?? error); }
-  finally { seeding = false; }
+  } catch (error: any) {
+    runtime.lastSeed.error = String(error?.message ?? error);
+    console.error('[matchday-automation][seed]', error?.message ?? error);
+  } finally {
+    runtime.lastSeed.finishedAt = nowIso();
+    seeding = false;
+  }
+  return true;
 }
 
-export async function processDueMatchdayJobs() {
-  if (!enabled || processing) return;
+type JobOutcome = 'completed' | 'rescheduled' | 'failed' | 'not_claimed';
+
+/** Claims one job with a lease (so two workers never run it twice) and executes it. */
+async function claimAndRunJob(job: MatchdayAutomationJob): Promise<JobOutcome> {
+  const token = randomUUID();
+  const claimed = await orm.em.fork().nativeUpdate(MatchdayAutomationJob, { id: job.id, status: job.status, runAt: { $lte: new Date() } }, {
+    status: 'running', leaseToken: token, leaseUntil: later(5), startedAt: new Date(), attempts: Number(job.attempts) + 1, lastError: null,
+  });
+  if (!claimed) return 'not_claimed';
+  const owned = { id: job.id, status: 'running' as const, leaseToken: token };
+  const heartbeat = setInterval(() => { void orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, { leaseUntil: later(5) }).catch(console.error); }, 30_000);
+  try {
+    let retryAt: Date | null = null;
+    if (job.step === 'matchday_closure') {
+      const result = await runLeagueMatchdayClosure(idOf(job.matchday));
+      if (!result.completed) retryAt = result.retryAt ?? later(30);
+    } else if (job.step === 'postponed_match_sum') retryAt = await recoverMatch(job);
+    // Legacy daily rechecks complete without API calls. Unknown postponements are checked at league closures.
+
+    await orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, {
+      status: retryAt ? 'pending' : 'completed', runAt: retryAt ?? job.runAt,
+      finishedAt: retryAt ? null : new Date(), leaseUntil: null, leaseToken: null,
+    });
+    return retryAt ? 'rescheduled' : 'completed';
+  } catch (error: any) {
+    const message = String(error?.message ?? error).slice(0, 4000);
+    const rateLimited = /429|rate.?limit|quota|too.?many/i.test(message);
+    const localBusy = /process busy/i.test(message);
+    await orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, { status: 'pending',
+      runAt: rateLimited ? hoursAfter(new Date(), 24) : localBusy ? later(5) : hoursAfter(new Date(), errorRetryHours),
+      lastError: message, leaseUntil: null, leaseToken: null });
+    console.error('[matchday-automation][job=' + job.id + ']', message);
+    return 'failed';
+  } finally { clearInterval(heartbeat); }
+}
+
+export async function processDueMatchdayJobs(options: { force?: boolean } = {}): Promise<ProcessSummary | null> {
+  if (processing || (!options.force && (!enabled || runtime.paused))) return null;
   processing = true;
+  const summary: ProcessSummary = { claimed: 0, completed: 0, rescheduled: 0, failed: 0 };
+  runtime.lastProcess = { startedAt: nowIso(), finishedAt: null, error: null };
   try {
     const em = orm.em.fork();
     const now = new Date();
@@ -208,42 +266,94 @@ export async function processDueMatchdayJobs() {
       populate: ['league', 'matchday', 'gameMatch'], orderBy: [{ runAt: 'asc' }, { id: 'asc' }], limit: 20,
     });
     for (const job of jobs) {
-      const token = randomUUID();
-      const claimed = await orm.em.fork().nativeUpdate(MatchdayAutomationJob, { id: job.id, status: job.status, runAt: { $lte: new Date() } }, {
-        status: 'running', leaseToken: token, leaseUntil: later(5), startedAt: new Date(), attempts: Number(job.attempts) + 1, lastError: null,
-      });
-      if (!claimed) continue;
-      const owned = { id: job.id, status: 'running' as const, leaseToken: token };
-      const heartbeat = setInterval(() => { void orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, { leaseUntil: later(5) }).catch(console.error); }, 30_000);
-      try {
-        let retryAt: Date | null = null;
-        if (job.step === 'matchday_closure') {
-          const result = await runLeagueMatchdayClosure(idOf(job.matchday));
-          if (!result.completed) retryAt = result.retryAt ?? later(30);
-        } else if (job.step === 'postponed_match_sum') retryAt = await recoverMatch(job);
-        // Legacy daily rechecks complete without API calls. Unknown postponements are checked at league closures.
-
-        await orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, {
-          status: retryAt ? 'pending' : 'completed', runAt: retryAt ?? job.runAt,
-          finishedAt: retryAt ? null : new Date(), leaseUntil: null, leaseToken: null,
-        });
-      } catch (error: any) {
-        const message = String(error?.message ?? error).slice(0, 4000);
-        const rateLimited = /429|rate.?limit|quota|too.?many/i.test(message);
-        const localBusy = /process busy/i.test(message);
-        await orm.em.fork().nativeUpdate(MatchdayAutomationJob, owned, { status: 'pending',
-          runAt: rateLimited ? hoursAfter(new Date(), 24) : localBusy ? later(5) : hoursAfter(new Date(), errorRetryHours),
-          lastError: message, leaseUntil: null, leaseToken: null });
-        console.error('[matchday-automation][job=' + job.id + ']', message);
-      } finally { clearInterval(heartbeat); }
+      const outcome = await claimAndRunJob(job);
+      if (outcome === 'not_claimed') continue;
+      summary.claimed++; summary[outcome]++;
     }
-  } catch (error: any) { console.error('[matchday-automation][process]', error?.message ?? error); }
-  finally { processing = false; }
+  } catch (error: any) {
+    runtime.lastProcess.error = String(error?.message ?? error);
+    console.error('[matchday-automation][process]', error?.message ?? error);
+  } finally {
+    runtime.lastProcess.finishedAt = nowIso();
+    runtime.lastProcess.summary = summary;
+    processing = false;
+  }
+  return summary;
+}
+
+// ------------------------------------------------------------------ administration (superadmin)
+
+export class SchedulerAdminError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export function getSchedulerRuntime() {
+  return {
+    enabled, started: schedulerStarted, paused: runtime.paused, pausedAt: runtime.pausedAt, startedAt: runtime.startedAt,
+    seeding, processing, seedIntervalMs, processIntervalMs, errorRetryHours, timingPolicy,
+    lastSeed: runtime.lastSeed, lastProcess: runtime.lastProcess, serverTime: nowIso(),
+  };
+}
+
+export function setSchedulerPaused(paused: boolean) {
+  runtime.paused = paused;
+  runtime.pausedAt = paused ? nowIso() : null;
+  console.log(`[matchday-automation] scheduler ${paused ? 'paused' : 'resumed'} by superadmin`);
+  return getSchedulerRuntime();
+}
+
+/** Runs one job immediately, even while the scheduler is paused. Completed or cancelled jobs are not re-run. */
+export async function runAutomationJobNow(jobId: number) {
+  if (processing) throw new SchedulerAdminError(409, 'El scheduler está procesando trabajos; reintentá en unos segundos.');
+  const em = orm.em.fork();
+  const job = await em.findOne(MatchdayAutomationJob, { id: jobId }, { populate: ['league', 'matchday', 'gameMatch'] });
+  if (!job) throw new SchedulerAdminError(404, 'Trabajo inexistente');
+  if (!['pending', 'failed'].includes(job.status)) throw new SchedulerAdminError(409, `No se puede ejecutar un trabajo en estado ${job.status}`);
+  const now = new Date();
+  await em.nativeUpdate(MatchdayAutomationJob, { id: job.id, status: job.status }, { runAt: now });
+  job.runAt = now;
+  processing = true;
+  try {
+    const outcome = await claimAndRunJob(job);
+    if (outcome === 'not_claimed') throw new SchedulerAdminError(409, 'Otro proceso tomó este trabajo.');
+    return { outcome, job: await orm.em.fork().findOne(MatchdayAutomationJob, { id: jobId }) };
+  } finally { processing = false; }
+}
+
+/** Moves the next attempt. A closure postponed beyond its planned time still re-checks the matches before settling. */
+export async function rescheduleAutomationJob(jobId: number, runAt: Date) {
+  if (!(runAt instanceof Date) || Number.isNaN(runAt.getTime())) throw new SchedulerAdminError(400, 'Fecha inválida');
+  const em = orm.em.fork();
+  const job = await em.findOne(MatchdayAutomationJob, { id: jobId });
+  if (!job) throw new SchedulerAdminError(404, 'Trabajo inexistente');
+  if (!['pending', 'failed'].includes(job.status)) throw new SchedulerAdminError(409, `No se puede reprogramar un trabajo en estado ${job.status}`);
+  job.runAt = runAt;
+  job.payload = { ...(job.payload ?? {}), manualRunAt: runAt.toISOString() };
+  await em.flush();
+  return job;
+}
+
+/** Cancelled jobs are skipped by the processor and preserved by seeding until they are reactivated. */
+export async function setAutomationJobCancelled(jobId: number, cancelled: boolean) {
+  const em = orm.em.fork();
+  const job = await em.findOne(MatchdayAutomationJob, { id: jobId });
+  if (!job) throw new SchedulerAdminError(404, 'Trabajo inexistente');
+  if (cancelled) {
+    if (!['pending', 'failed'].includes(job.status)) throw new SchedulerAdminError(409, `No se puede cancelar un trabajo en estado ${job.status}`);
+    job.status = 'cancelled';
+  } else {
+    if (job.status !== 'cancelled') throw new SchedulerAdminError(409, 'Solo se reactivan trabajos cancelados');
+    job.status = 'pending';
+  }
+  job.leaseToken = null; job.leaseUntil = null;
+  await em.flush();
+  return job;
 }
 
 export function startMatchdayAutomationScheduler() {
   if (schedulerStarted || !enabled) return;
   schedulerStarted = true;
+  runtime.startedAt = nowIso();
   console.log('[matchday-automation] persistent scheduler started');
   void seedMatchdayJobs().then(() => processDueMatchdayJobs());
   setInterval(() => { void seedMatchdayJobs(); }, seedIntervalMs);

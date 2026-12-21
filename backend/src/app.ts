@@ -22,6 +22,7 @@ import { ShieldingRouter } from './Entities/Shielding/shielding.routes.js';
 import { TransactionRouter } from './Entities/Transaction/transaction.routes.js';
 import { NegotiationRouter } from './Entities/Negotiation/negotiation.routes.js';
 import { ExternalApiRouter } from './Entities/ExternalApi/externalApi.routes.js';
+import { SchedulerAdminRouter } from './automation/schedulerAdmin.routes.js';
 import { SportRouter } from './Entities/Sport/sport.routes.js';
 import { DependantPlayerRouter } from './Entities/DependantPlayer/dependantPlayer.routes.js';
 import { UltSeasonRouter } from './Entities/UltSeason/ultSeason.routes.js';
@@ -222,6 +223,7 @@ app.use('/api/shieldings', ShieldingRouter)
 app.use('/api/transactions', TransactionRouter)
 app.use('/api/negotiations', NegotiationRouter)
 app.use('/api/external', ExternalApiRouter)
+app.use('/api/admin/scheduler', SchedulerAdminRouter)
 app.use('/api/sports', SportRouter)
 app.use('/api/ult-seasons', UltSeasonRouter)
 

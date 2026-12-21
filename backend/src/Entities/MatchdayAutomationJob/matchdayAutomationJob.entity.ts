@@ -13,7 +13,8 @@ export type MatchdayAutomationJobStatus =
   | 'pending'
   | 'running'
   | 'completed'
-  | 'failed';
+  | 'failed'
+  | 'cancelled';
 
 @Entity()
 @Unique({ properties: ['idempotencyKey'] })

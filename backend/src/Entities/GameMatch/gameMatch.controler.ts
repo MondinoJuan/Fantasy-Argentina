@@ -49,7 +49,15 @@ async function ensureLeagueFromMatchday(input: Record<string, any>) {
 
 async function findAll(req: Request, res: Response) {
   try {
-    const items = await em.find(GameMatch, {}, { populate: ['matchday', 'league'] });
+    // Optional filters so selectors load one date instead of the whole catalog.
+    const positive = (raw: unknown) => {
+      const value = Number.parseInt(String(Array.isArray(raw) ? raw[0] : raw ?? ''), 10);
+      return Number.isSafeInteger(value) && value > 0 ? value : null;
+    };
+    const matchdayId = positive(req.query.matchdayId);
+    const leagueId = positive(req.query.leagueId);
+    const where = { ...(matchdayId ? { matchday: matchdayId } : {}), ...(leagueId ? { league: leagueId } : {}) };
+    const items = await em.find(GameMatch, where, { populate: ['matchday', 'league'], orderBy: { startDateTime: 'asc' } });
     res.status(200).json({ message: 'found all matchs', data: items });
   } catch (error: any) {
     res.status(500).json({ message: error.message });

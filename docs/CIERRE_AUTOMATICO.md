@@ -67,3 +67,19 @@ Variables: `MATCHDAY_AUTOMATION_ENABLED` (por defecto `true`), `MATCHDAY_AUTOMAT
 `npm test` ejecuta las regresiones de permisos, alineaciones históricas y automatización. Estas últimas usan los servicios reales con una frontera de persistencia simulada: orden del cierre, dos torneos, reservas, adjudicación, límites de plantel, mercado siguiente, empates, rollback, idempotencia, reprogramación del mismo partido, cinco horas y fallos de API.
 
 La integración con MySQL real, el contrato de las respuestas reales de SportsApiPro y la ejecución desplegada siguen pendientes de comprobar. Las pruebas aisladas no equivalen a una compilación integral del backend: la instalación local conserva problemas anteriores de resolución de tipos/dependencias.
+
+## Panel del scheduler (superadmin)
+
+Menú de superadmin → pestaña **Scheduler**. API en `/api/admin/scheduler` (solo `SUPERADMIN`; la política de acceso también rechaza `/admin/*` para usuarios).
+
+| Acción | Endpoint | Efecto |
+| --- | --- | --- |
+| Estado | `GET /api/admin/scheduler` | Estado del proceso (activo/pausa), última planificación y ejecución, conteos por estado, próximo trabajo, vencidos. |
+| Listar trabajos | `GET /api/admin/scheduler/jobs?status=&step=&leagueId=&limit=&offset=` | Trabajos persistidos con liga, fecha y partido. |
+| Pausar / reanudar | `POST .../pause`, `POST .../resume` | La pausa vive en memoria: se levanta al reiniciar el servidor. Para apagarlo siempre: `MATCHDAY_AUTOMATION_ENABLED=false`. |
+| Replanificar | `POST .../seed` | Recalcula trabajos desde el fixture local y completa mercados faltantes. No consulta al proveedor. |
+| Procesar vencidos | `POST .../process` | Ejecuta los trabajos cuya hora pasó, aunque esté en pausa. Puede consultar SportsApiPro y liquidar fechas. |
+| Completar mercados | `POST .../markets` `{ leagueId? }` | Publica 3 jugadores por participante activo para la fecha con pujas abiertas, si falta. |
+| Ejecutar un trabajo | `POST .../jobs/:id/run` | Solo `pending`/`failed`. Usa el mismo lease que el proceso automático. |
+| Reprogramar | `PATCH .../jobs/:id` `{ runAt }` | Solo `pending`/`failed`. Un cierre adelantado igual revisa si los partidos terminaron. |
+| Cancelar / reactivar | `POST .../jobs/:id/cancel`, `.../reactivate` | `cancelled` no se procesa y la planificación lo respeta. Un cierre cancelado deja la fecha sin liquidar hasta reactivarlo. |

@@ -1,0 +1,172 @@
+<section class="scheduler">
+  <header class="scheduler-header">
+    <div>
+      <h2>Scheduler de fechas</h2>
+      <p class="muted">Cierres automáticos (5 h después del último partido) y recuperaciones de partidos postergados.</p>
+    </div>
+    <div class="header-actions">
+      <label class="toggle"><input type="checkbox" [(ngModel)]="autoRefresh"> Actualizar cada 30 s</label>
+      <button type="button" class="secondary" (click)="load()" [disabled]="loading || busy">{{ loading ? 'Cargando…' : 'Actualizar' }}</button>
+    </div>
+  </header>
+
+  <p class="error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</p>
+  <p class="success" role="status" *ngIf="successMessage">{{ successMessage }}</p>
+
+  <ng-container *ngIf="status as s">
+    <div class="status-grid">
+      <article class="card">
+        <h3>Estado</h3>
+        <p><span class="badge" [ngClass]="'tone-' + schedulerState.tone">{{ schedulerState.label }}</span></p>
+        <p class="muted" *ngIf="s.runtime.paused && s.runtime.pausedAt">Pausado {{ s.runtime.pausedAt | date:'dd/MM HH:mm' }} · se reanuda al reiniciar el servidor</p>
+        <p class="muted" *ngIf="s.runtime.startedAt">Proceso iniciado {{ s.runtime.startedAt | date:'dd/MM/yyyy HH:mm' }}</p>
+        <p class="muted">Planificación cada {{ minutes(s.runtime.seedIntervalMs) }} · ejecución cada {{ minutes(s.runtime.processIntervalMs) }}</p>
+        <p class="muted">Ligas con torneos activos: {{ s.activeLeagues }}</p>
+      </article>
+
+      <article class="card">
+        <h3>Última planificación</h3>
+        <ng-container *ngIf="s.runtime.lastSeed.startedAt; else never">
+          <p>{{ s.runtime.lastSeed.finishedAt ? (s.runtime.lastSeed.finishedAt | date:'dd/MM HH:mm:ss') : 'En curso…' }}
+            <span class="muted">{{ relative(s.runtime.lastSeed.finishedAt) }}</span></p>
+          <p class="error small" *ngIf="s.runtime.lastSeed.error">{{ s.runtime.lastSeed.error }}</p>
+        </ng-container>
+        <h3>Última ejecución</h3>
+        <ng-container *ngIf="s.runtime.lastProcess.startedAt; else never">
+          <p>{{ s.runtime.lastProcess.finishedAt ? (s.runtime.lastProcess.finishedAt | date:'dd/MM HH:mm:ss') : 'En curso…' }}
+            <span class="muted">{{ relative(s.runtime.lastProcess.finishedAt) }}</span></p>
+          <p class="muted small" *ngIf="s.runtime.lastProcess.summary as sum">
+            Tomados {{ sum.claimed }} · completados {{ sum.completed }} · reprogramados {{ sum.rescheduled }} · con error {{ sum.failed }}
+          </p>
+          <p class="error small" *ngIf="s.runtime.lastProcess.error">{{ s.runtime.lastProcess.error }}</p>
+        </ng-container>
+        <ng-template #never><p class="muted">Todavía no corrió en este proceso.</p></ng-template>
+      </article>
+
+      <article class="card">
+        <h3>Próximo trabajo</h3>
+        <ng-container *ngIf="s.nextJob as next; else noNext">
+          <p><strong>#{{ next.id }} {{ stepLabels[next.step] }}</strong></p>
+          <p>{{ next.league?.name || 'Liga #' + next.league?.id }} · {{ jobTarget(next) }}</p>
+          <p>{{ next.runAt | date:'dd/MM/yyyy HH:mm' }} <span class="muted">{{ relative(next.runAt) }}</span></p>
+        </ng-container>
+        <ng-template #noNext><p class="muted">No hay trabajos pendientes.</p></ng-template>
+        <p class="warn small" *ngIf="s.overdue > 0">{{ s.overdue }} vencido(s) esperando ejecución.</p>
+        <p class="error small" *ngIf="s.withErrors > 0">{{ s.withErrors }} pendiente(s) con error en el último intento.</p>
+      </article>
+    </div>
+
+    <div class="counts" role="group" aria-label="Filtrar por estado">
+      <button type="button" *ngFor="let st of statusOptions" class="count-chip" [class.active]="filterStatus === st" (click)="showStatus(st)">
+        {{ statusLabels[st] }} <strong>{{ s.counts[st] || 0 }}</strong>
+      </button>
+    </div>
+
+    <div class="actions-row">
+      <button type="button" (click)="togglePause()" [disabled]="busy || !s.runtime.enabled">{{ s.runtime.paused ? 'Reanudar scheduler' : 'Pausar scheduler' }}</button>
+      <button type="button" class="secondary" (click)="seedNow()" [disabled]="busy" title="Recalcula los trabajos desde el fixture guardado. No consulta al proveedor.">Replanificar ahora</button>
+      <button type="button" class="secondary" (click)="confirmProcess()" [disabled]="busy">Procesar vencidos</button>
+      <button type="button" class="secondary" (click)="ensureMarkets()" [disabled]="busy" title="Publica los mercados faltantes de las fechas con pujas abiertas.">Completar mercados{{ filterLeagueId ? ' (liga ' + filterLeagueId + ')' : '' }}</button>
+    </div>
+  </ng-container>
+
+  <form class="filters" (ngSubmit)="applyFilters()">
+    <label>Estado
+      <select name="status" [(ngModel)]="filterStatus">
+        <option value="">Todos</option>
+        <option *ngFor="let st of statusOptions" [value]="st">{{ statusLabels[st] }}</option>
+      </select>
+    </label>
+    <label>Tipo
+      <select name="step" [(ngModel)]="filterStep">
+        <option value="">Todos</option>
+        <option *ngFor="let step of stepOptions" [value]="step">{{ stepLabels[step] }}</option>
+      </select>
+    </label>
+    <label>ID de liga
+      <input name="leagueId" type="number" min="1" step="1" [(ngModel)]="filterLeagueId" placeholder="Todas">
+    </label>
+    <div class="filter-buttons">
+      <button type="submit" [disabled]="loading">Filtrar</button>
+      <button type="button" class="secondary" (click)="clearFilters()" [disabled]="loading">Limpiar</button>
+    </div>
+  </form>
+
+  <div class="table-wrap">
+    <table *ngIf="jobs.length; else emptyJobs">
+      <thead>
+        <tr>
+          <th scope="col">#</th><th scope="col">Tipo</th><th scope="col">Liga / objetivo</th>
+          <th scope="col">Próxima ejecución</th><th scope="col">Estado</th><th scope="col">Intentos</th><th scope="col">Acciones</th>
+        </tr>
+      </thead>
+      <tbody>
+        <ng-container *ngFor="let job of jobs">
+          <tr [class.overdue]="isOverdue(job)">
+            <td>{{ job.id }}</td>
+            <td>{{ stepLabels[job.step] }}</td>
+            <td>
+              <div>{{ job.league?.name || ('Liga #' + job.league?.id) }}</div>
+              <div class="muted small">{{ jobTarget(job) }}</div>
+            </td>
+            <td>
+              <ng-container *ngIf="rescheduling?.id === job.id; else showRunAt">
+                <input type="datetime-local" [(ngModel)]="rescheduling!.value" [name]="'runAt' + job.id" aria-label="Nueva fecha de ejecución">
+                <div class="inline-buttons">
+                  <button type="button" (click)="saveReschedule()" [disabled]="busy">Guardar</button>
+                  <button type="button" class="secondary" (click)="cancelReschedule()">Cancelar</button>
+                </div>
+              </ng-container>
+              <ng-template #showRunAt>
+                <div>{{ job.runAt | date:'dd/MM/yyyy HH:mm' }}</div>
+                <div class="muted small">{{ canManage(job) ? relative(job.runAt) : (job.finishedAt ? 'Terminó ' + (job.finishedAt | date:'dd/MM HH:mm') : '') }}</div>
+              </ng-template>
+            </td>
+            <td>
+              <span class="badge" [ngClass]="'status-' + job.status">{{ statusLabels[job.status] || job.status }}</span>
+              <button type="button" class="link" *ngIf="job.lastError" (click)="toggleError(job.id)" [attr.aria-expanded]="expandedErrors.has(job.id)">
+                {{ expandedErrors.has(job.id) ? 'Ocultar error' : 'Ver error' }}
+              </button>
+            </td>
+            <td>{{ job.attempts }}</td>
+            <td class="row-actions">
+              <ng-container *ngIf="canManage(job)">
+                <button type="button" (click)="confirmRun(job)" [disabled]="busy">Ejecutar</button>
+                <button type="button" class="secondary" (click)="startReschedule(job)" [disabled]="busy">Reprogramar</button>
+                <button type="button" class="danger" (click)="confirmCancel(job)" [disabled]="busy">Cancelar</button>
+              </ng-container>
+              <button type="button" class="secondary" *ngIf="job.status === 'cancelled'" (click)="reactivate(job)" [disabled]="busy">Reactivar</button>
+              <span class="muted small" *ngIf="job.status === 'running'">Lease hasta {{ job.leaseUntil | date:'HH:mm:ss' }}</span>
+            </td>
+          </tr>
+          <tr *ngIf="job.lastError && expandedErrors.has(job.id)" class="error-row">
+            <td colspan="7"><pre>{{ job.lastError }}</pre></td>
+          </tr>
+        </ng-container>
+      </tbody>
+    </table>
+    <ng-template #emptyJobs><p class="muted">{{ loading ? 'Cargando trabajos…' : 'No hay trabajos con estos filtros.' }}</p></ng-template>
+  </div>
+
+  <nav class="pager" aria-label="Paginación de trabajos">
+    <button type="button" class="secondary" (click)="page(-1)" [disabled]="loading || offset === 0">Anterior</button>
+    <span>{{ pageLabel }}</span>
+    <button type="button" class="secondary" (click)="page(1)" [disabled]="loading || offset + pageSize >= total">Siguiente</button>
+  </nav>
+
+  <details class="result" *ngIf="lastResult">
+    <summary>Respuesta de la última acción</summary>
+    <pre>{{ lastResult | json }}</pre>
+  </details>
+
+  <div class="modal-backdrop" *ngIf="pending">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="scheduler-confirm-title">
+      <h3 id="scheduler-confirm-title">{{ confirmationText.title }}</h3>
+      <p>{{ confirmationText.body }}</p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" (click)="closeConfirmation()">Volver</button>
+        <button type="button" [class.danger]="pending.kind === 'cancel'" (click)="acceptConfirmation()">{{ confirmationText.accept }}</button>
+      </div>
+    </div>
+  </div>
+</section>

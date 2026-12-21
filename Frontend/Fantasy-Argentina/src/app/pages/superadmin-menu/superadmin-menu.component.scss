@@ -14,6 +14,10 @@
   padding: 1.35rem;
 }
 
+.tabs { display: flex; gap: 0.4rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+.tabs button { background: transparent; color: var(--text-2); border-radius: 10px 10px 0 0; border-bottom: 3px solid transparent; }
+.tabs button.active { color: var(--text-1); border-bottom-color: var(--accent); background: var(--surface-3); }
+
 header { display: flex; justify-content: space-between; align-items: center; gap: 0.8rem; margin-bottom: 1rem; }
 
 .actions-section { margin-top: 1rem; }
@@ -51,6 +55,9 @@ button:disabled { opacity: 0.55; }
 }
 
 form { display: grid; gap: 0.6rem; }
+.field { display: grid; gap: 0.25rem; }
+.field-label { font-weight: 600; }
+.modal-card { max-height: 90vh; overflow-y: auto; }
 label { display: grid; gap: 0.25rem; font-weight: 600; }
 input,
 select {

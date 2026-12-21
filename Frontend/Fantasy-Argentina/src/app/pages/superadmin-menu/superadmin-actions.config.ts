@@ -52,18 +52,19 @@ export type ActionField =
   | 'teamIdEnApi'
   | 'matchdayNumber'
   | 'matchdayId'
+  | 'matchdayRef'
   | 'gameMatchId'
   | 'season'
   | 'limiteMin'
   | 'limiteMax';
 
 export const SUPERADMIN_FIELD_LABELS: Record<ActionField, string> = {
-  sportId: 'Sport ID',
-  competitionId: 'Competition ID',
-  seasonId: 'Season ID en API',
-  leagueId: 'League ID local (BDD)',
-  leagueIdEnApi: 'League ID en API',
-  idEnApi: 'League idEnApi (alta liga)',
+  sportId: 'Deporte',
+  competitionId: 'Liga (competencia en SportsApiPro)',
+  seasonId: 'Temporada (ultSeason)',
+  leagueId: 'Liga',
+  leagueIdEnApi: 'Liga',
+  idEnApi: 'Liga a persistir',
   country: 'País (opcional)',
   kncokoutStage: 'Tiene knockout stage',
   competitionFormat: 'Formato de competencia',
@@ -74,9 +75,10 @@ export const SUPERADMIN_FIELD_LABELS: Record<ActionField, string> = {
   cupoSuplente: 'Cupo suplente',
   teamIdEnApi: 'Team ID en API',
   matchdayNumber: 'Nro fecha',
-  matchdayId: 'ID de fecha local',
-  gameMatchId: 'IdMatch (opcional)',
-  season: 'Season local (opcional para puntos)',
+  matchdayId: 'Fecha',
+  matchdayRef: 'Fecha (completa nro y temporada)',
+  gameMatchId: 'Partido (opcional: vacío = toda la fecha)',
+  season: 'Temporada local',
   limiteMin: 'Límite mínimo traducido',
   limiteMax: 'Límite máximo traducido',
 };
@@ -89,7 +91,7 @@ export const SUPERADMIN_ACTION_CONFIG: Record<SuperadminAction, { title: string;
   persistUltSeason: { title: 'Persistir ultSeason', fields: ['leagueIdEnApi'] },
   persistFixture: { title: 'Persistir fixture', fields: ['competitionId', 'seasonId'] },
   persistLeagueKnockoutStage: { title: 'Cargar kncokoutStage de league', fields: ['leagueIdEnApi'] },
-  getPersistedFixture: { title: 'Ver fixture persistido por League ID', fields: ['leagueId'] },
+  getPersistedFixture: { title: 'Ver fixture persistido de una liga', fields: ['leagueId'] },
 
   getAllUsers: { title: 'Get all users', fields: [] },
   getAllSports: { title: 'Get all sports', fields: [] },
@@ -113,9 +115,9 @@ export const SUPERADMIN_ACTION_CONFIG: Record<SuperadminAction, { title: string;
   getMatchdayAutomationSchedule: { title: 'Ver fecha actualización puntos/market por fecha', fields: [] },
 
   rankingsByDate: { title: 'Recuperar notas de una fecha', fields: ['competitionId', 'matchdayId'] },
-  updateTeamSquad: { title: 'Actualizar plantilla de equipos por League ID', fields: ['leagueId'] },
+  updateTeamSquad: { title: 'Actualizar plantilla de equipos de una liga', fields: ['leagueId'] },
   syncPlayedMatchResults: { title: 'Actualizar resultados jugados', fields: ['competitionId'] },
-  sumEndOfMatchdayPoints: { title: 'Suma puntos de fin de fecha', fields: ['leagueId', 'matchdayNumber', 'season', 'gameMatchId'] },
-  settleMarketByLeague: { title: 'Ejecutar cierre completo de fecha', fields: ['leagueId', 'matchdayNumber', 'season'] },
+  sumEndOfMatchdayPoints: { title: 'Suma puntos de fin de fecha', fields: ['leagueId', 'matchdayRef', 'matchdayNumber', 'season', 'gameMatchId'] },
+  settleMarketByLeague: { title: 'Ejecutar cierre completo de fecha', fields: ['leagueId', 'matchdayRef', 'matchdayNumber', 'season'] },
   translateRealPlayerPrices: { title: 'Traducir precios de realPlayer', fields: ['leagueId'] },
 };
