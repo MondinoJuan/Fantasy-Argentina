@@ -117,7 +117,7 @@ export const SUPERADMIN_ACTION_CONFIG: Record<SuperadminAction, { title: string;
   rankingsByDate: { title: 'Recuperar notas de una fecha', fields: ['competitionId', 'matchdayId'] },
   updateTeamSquad: { title: 'Actualizar plantilla de equipos de una liga', fields: ['leagueId'] },
   syncPlayedMatchResults: { title: 'Actualizar resultados jugados', fields: ['competitionId'] },
-  sumEndOfMatchdayPoints: { title: 'Suma puntos de fin de fecha', fields: ['leagueId', 'matchdayRef', 'matchdayNumber', 'season', 'gameMatchId'] },
+  sumEndOfMatchdayPoints: { title: 'Suma puntos de fin de fecha', fields: ['leagueId', 'matchdayRef', 'matchdayNumber', 'season'] },
   settleMarketByLeague: { title: 'Ejecutar cierre completo de fecha', fields: ['leagueId', 'matchdayRef', 'matchdayNumber', 'season'] },
   translateRealPlayerPrices: { title: 'Traducir precios de realPlayer', fields: ['leagueId'] },
 };

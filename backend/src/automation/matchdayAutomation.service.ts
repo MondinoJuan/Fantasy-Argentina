@@ -99,18 +99,18 @@ async function synchronize(competitionId: number, ids: number[]) {
 }
 
 /** Started automatically by app.ts; the administrator endpoint uses the same kickoff-based gate. */
-export async function runLeagueMatchdayClosure(matchdayId: number): Promise<{ completed: boolean; retryAt?: Date; data?: unknown }> {
+export async function runLeagueMatchdayClosure(matchdayId: number): Promise<{ completed: boolean; alreadyCompleted?: boolean; retryAt?: Date; reason?: string; data?: unknown }> {
   let em = orm.em.fork();
   let date = await em.findOneOrFail(Matchday, { id: matchdayId }, { populate: ['league'] });
-  if (date.closureCompletedAt) return { completed: true, data: date.closureSummary };
+  if (date.closureCompletedAt) return { completed: true, alreadyCompleted: true, data: { closedAt: date.closureCompletedAt, ...(date.closureSummary ?? {}) } };
   if (!date.league.idEnApi) throw new Error('League has no external competition id');
   // Local scheduling uses no external requests, including when someone presses the admin button early.
   await trackPending(idOf(date.league));
   const initial = await em.find(GameMatch, { matchday: date });
   const plannedAt = closureTime(initial);
-  if (!plannedAt) return { completed: false, retryAt: hoursAfter(new Date(), 4) };
+  if (!plannedAt) return { completed: false, retryAt: hoursAfter(new Date(), 4), reason: 'no_matches' };
   const nextAttemptAt = date.autoUpdateAt && date.autoUpdateAt > plannedAt ? date.autoUpdateAt : plannedAt;
-  if (nextAttemptAt > new Date()) return { completed: false, retryAt: nextAttemptAt };
+  if (nextAttemptAt > new Date()) return { completed: false, retryAt: nextAttemptAt, reason: 'too_early' };
   const matches = await em.find(GameMatch, { league: date.league,
     $or: [{ matchday: date }, { pendingRecovery: true }], status: { $ne: 'cancelled' },
   });
@@ -125,7 +125,7 @@ export async function runLeagueMatchdayClosure(matchdayId: number): Promise<{ co
     : due && due > new Date() ? due : null;
   date.autoUpdateAt = retryAt ?? due;
   await em.flush();
-  if (retryAt) return { completed: false, retryAt };
+  if (retryAt) return { completed: false, retryAt, reason: current.some(m => m.status === 'in_progress') ? 'match_in_progress' : 'kickoff_changed' };
   // 1. Fetch every played player's rating in this round. Partial failures prevent economic effects.
   await fetchMatchRatingsForAutomation(date.league.idEnApi!, current.filter(m => m.status === 'finalizado').map(m => m.id!));
   await evolveLeaguePrices(orm.em.fork(), idOf(date.league));

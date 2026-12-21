@@ -126,6 +126,11 @@ import { ultSeasonPatchI } from '../modelos/ultSeason.patch.interface';
 
 export type SyncPlayedResultsJobStatus = 'queued' | 'running' | 'completed' | 'failed';
 
+export interface RankingsJobResult {
+  competitionId: number; matches: number; processedMatches: number; processedPlayers: number;
+  createdPerformances: number; updatedPerformances: number; missingLocalPlayers: number; errors: Array<{ matchId: number; message: string }>;
+}
+
 export interface SyncPlayedResultsJob {
   jobId: string;
   status: SyncPlayedResultsJobStatus;
@@ -192,6 +197,9 @@ export interface TranslatePricesJob {
     realTeamsIds: number[];
     realPlayersInLeague: number;
     translatedPlayers: number;
+    alreadyPricedPlayers?: number;
+    playersWithoutValue?: number;
+    evolvedPlayers?: number;
   } | null;
 }
 
@@ -596,7 +604,7 @@ export class ApiService {
     );
   }
   rankingsJob(jobId: string) {
-    return this.http.get<{ data: { status: 'running' | 'completed' | 'failed'; error?: string } }>(`${this.url}/external/sportsapipro/rankings/player-performances/${encodeURIComponent(jobId)}`);
+    return this.http.get<{ data: { status: 'running' | 'completed' | 'failed'; error?: string; result?: RankingsJobResult } }>(`${this.url}/external/sportsapipro/rankings/player-performances/${encodeURIComponent(jobId)}`);
   }
 
   postTournamentSumEndOfMatchdayPoints(payload: { leagueId: number; matchdayNumber: number; season?: string; gameMatchId?: number }) {

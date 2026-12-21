@@ -270,9 +270,21 @@ test('dynamic service reads the correct squad revision at each kickoff', async (
 test('joining after a locked date began yields no historical points for that date', async () => {
   const { em, data, participant, day } = persistenceFixture();
   participant.joinDate = t('11T12:00:00');
-  await recalculateMatchdayPoints(em, { id: 1 }, day);
+  const report = await recalculateMatchdayPoints(em, { id: 1 }, day);
   assert.equal(participant.totalScore, 0);
   assert.equal(data.PlayerPointsBreakdown.length, 0);
+  // The report says why the score is 0, so the admin screen can explain it.
+  assert.equal(report.participants[0].hadLineup, false);
+  assert.equal(report.participants[0].points, 0);
+  assert.equal(report.performances, 2);
+});
+
+test('the recalculation report lists each participant points and scored players', async () => {
+  const { em, participant, day } = persistenceFixture();
+  const report = await recalculateMatchdayPoints(em, { id: 1 }, day);
+  assert.deepEqual(report.participants.map(({ participantId, points, totalScore, hadLineup, scoredPlayers }) =>
+    ({ participantId, points, totalScore, hadLineup, scoredPlayers })),
+  [{ participantId: participant.id, points: 30, totalScore: 30, hadLineup: true, scoredPlayers: 1 }]);
 });
 
 test('a legacy updatedAt never backdates unrecorded historical player positions', async () => {

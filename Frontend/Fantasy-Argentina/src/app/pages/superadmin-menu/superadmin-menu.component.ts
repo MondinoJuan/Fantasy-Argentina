@@ -36,6 +36,8 @@ export class SuperadminMenuComponent {
   isLoading = false;
   errorMessage = '';
   successMessage = '';
+  /** Things the operator should know even when the action succeeded (e.g. why a score stayed at 0). */
+  warnings: string[] = [];
   result: any = null;
   /** Persisted catalogs used by the form selectors (read from the local database only). */
   private catalogs = { leagues: [] as any[], ultSeasons: [] as any[], sports: [] as any[], matchdays: [] as any[] };
@@ -100,6 +102,7 @@ export class SuperadminMenuComponent {
     this.currentAction = action;
     this.errorMessage = '';
     this.successMessage = '';
+    this.warnings = [];
     this.result = null;
     if (this.actionConfig[action].fields.some(field => PICKER_FIELDS[field])) this.loadCatalogs();
     else this.refreshPickerOptions();
@@ -259,6 +262,7 @@ export class SuperadminMenuComponent {
     if (!this.currentAction) return;
     this.errorMessage = '';
     this.successMessage = '';
+    this.warnings = [];
     this.result = null;
 
     const form = this.actionForm.getRawValue();
@@ -446,13 +450,40 @@ export class SuperadminMenuComponent {
     requests[action]().pipe(finalize(() => this.isLoading = false)).subscribe({
       next: (response: any) => {
         if (action === 'rankingsByDate' && response.data.status === 'running') return;
-        this.successMessage = 'Operación ejecutada correctamente.';
         this.result = response;
+        this.describeResult(action, response);
       },
       error: (error: any) => {
         this.errorMessage = error?.error?.message ?? error?.message ?? 'No se pudo ejecutar la operación.';
       }
     });
+  }
+
+  /** Turns each action's response into what actually happened, instead of a generic success. */
+  private describeResult(action: SuperadminAction, response: any): void {
+    const data = response?.data;
+    if (action === 'rankingsByDate') {
+      const r = data?.result;
+      this.successMessage = r
+        ? `Notas guardadas: ${r.createdPerformances} nuevas y ${r.updatedPerformances} actualizadas, de ${r.processedPlayers} jugador(es) en ${r.processedMatches} partido(s).`
+        : 'Notas recuperadas.';
+      if (r?.missingLocalPlayers) this.warnings.push(`${r.missingLocalPlayers} jugador(es) con nota no están persistidos (nadie los tiene en su plantel). Si son nuevos, ejecutá "Persistir jugadores".`);
+      this.warnings.push('Las notas todavía no suman puntos: ejecutá "Suma puntos de fin de fecha".');
+      return;
+    }
+    if (action === 'sumEndOfMatchdayPoints') {
+      const tournaments: any[] = data?.tournaments ?? [];
+      const lines = tournaments.map(t => `${t.name}: ${t.standings.map((row: any) => `${row.participant} ${row.points}`).join(', ') || 'sin participantes'}`);
+      this.successMessage = `Puntos de la fecha ${data?.matchdayNumber} (temp. ${data?.season}) recalculados con ${data?.ratings ?? 0} nota(s). ${lines.join(' · ')}`;
+      this.warnings = [...(data?.warnings ?? [])];
+      return;
+    }
+    if (action === 'settleMarketByLeague') {
+      if (data?.completed && !data?.alreadyCompleted) this.successMessage = response.message;
+      else this.warnings = [response?.message ?? 'El cierre no se ejecutó.'];
+      return;
+    }
+    this.successMessage = 'Operación ejecutada correctamente.';
   }
 
   private runSyncPlayedResults(competitionId: number): void {
@@ -484,7 +515,11 @@ export class SuperadminMenuComponent {
         this.result = jobResponse;
 
         if (jobResponse.data.status === 'completed') {
-          this.successMessage = 'Sincronización completada correctamente.';
+          const job = jobResponse.data;
+          this.successMessage = `Resultados actualizados: ${job.updatedMatches} de ${job.scannedMatches} partido(s) sin finalizar consultados.`;
+          if (!job.scannedMatches) this.warnings = ['No había partidos empezados sin finalizar: nada para actualizar.'];
+          if (job.errors.length) this.warnings = [...this.warnings, `${job.errors.length} partido(s) con error del proveedor: ${job.errors.slice(0, 3).map(e => e.message).join('; ')}`];
+          if (job.missingPayloadData) this.warnings = [...this.warnings, `${job.missingPayloadData} partido(s) sin datos en la respuesta del proveedor.`];
           return;
         }
 
@@ -622,7 +657,11 @@ export class SuperadminMenuComponent {
         this.result = jobResponse;
 
         if (jobResponse.data.status === 'completed') {
-          this.successMessage = 'Traducción de precios completada correctamente.';
+          const result = jobResponse.data.result;
+          this.successMessage = result
+            ? `Precios: ${result.translatedPlayers} nuevo(s) traducido(s), ${result.alreadyPricedPlayers ?? 0} ya tenían precio, ${result.evolvedPlayers ?? 0} actualizado(s) según sus notas.`
+            : 'Precios actualizados.';
+          if (result?.playersWithoutValue) this.warnings = [`${result.playersWithoutValue} jugador(es) sin valor de mercado: quedan sin precio.`];
           return;
         }
 

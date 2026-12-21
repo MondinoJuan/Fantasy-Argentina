@@ -96,7 +96,10 @@
   </div>
 
   <p class="error" *ngIf="errorMessage">{{ errorMessage }}</p>
-  <p class="success" *ngIf="successMessage">{{ successMessage }}</p>
+  <p class="success" role="status" *ngIf="successMessage">{{ successMessage }}</p>
+  <ul class="warnings" role="status" *ngIf="warnings.length">
+    <li *ngFor="let warning of warnings">{{ warning }}</li>
+  </ul>
 
   <section class="result-box" *ngIf="result">
     <h3>Respuesta</h3>

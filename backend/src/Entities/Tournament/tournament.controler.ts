@@ -454,29 +454,56 @@ async function sumEndOfMatchdayPoints(req: Request, res: Response) {
 
     // A postponed correction rebuilds this date from all persisted performances;
     // it must neither replace other matches' contributions nor consult today's squad.
-    const { processedParticipants, upsertedBreakdowns } = await em.transactional(
-      (tx) => recalculateMatchdayPoints(tx, league, matchday),
-    );
-
-    res.status(200).json({
-      message: 'end of matchday points added successfully',
-      data: {
-        leagueId,
-        matchdayNumber,
-        season: matchday.season,
-        matchId: selectedMatch?.id ?? null,
-        tournaments: await em.count(Tournament, { league }),
-        processedParticipants,
-        upsertedBreakdowns,
-      },
-    });
+    const report = await em.fork().transactional((tx) => recalculateMatchdayPoints(tx, league, matchday));
+    const data = await describeMatchdayPoints(league, matchday, report);
+    res.status(200).json({ message: data.warnings.length ? 'points recalculated with warnings' : 'end of matchday points recalculated', data });
   } catch (error: any) {
     if (error instanceof LineupHistoryError) {
-      res.status(409).json({ message: error.message, code: 'LINEUP_HISTORY_UNAVAILABLE' });
+      const early = /before its date\/match starts/.test(error.message);
+      res.status(409).json({
+        message: early ? 'La fecha todavía no empezó: no hay alineaciones congeladas para puntuar.' : error.message,
+        code: 'LINEUP_HISTORY_UNAVAILABLE',
+      });
       return;
     }
     res.status(500).json({ message: error.message });
   }
+}
+
+/** Human report of a recalculation: who scored, who could not and why, and what is still missing. */
+async function describeMatchdayPoints(league: League, matchday: Matchday, report: Awaited<ReturnType<typeof recalculateMatchdayPoints>>) {
+  const fork = em.fork();
+  const matches = await fork.find(GameMatch, { matchday });
+  const notFinal = matches.filter(match => match.status !== 'finalizado' && match.status !== 'cancelled');
+  const tournaments = await fork.find(Tournament, { id: { $in: [...new Set(report.participants.map(row => row.tournamentId))] } });
+  const participants = report.participants.length
+    ? await fork.find(Participant, { id: { $in: report.participants.map(row => row.participantId) } }, { populate: ['user'] }) : [];
+  const nameOf = new Map(participants.map(participant => [participant.id!, (participant.user as any)?.username ?? `Participante ${participant.id}`]));
+  const withoutLineup = report.participants.filter(row => !row.hadLineup);
+  const warnings: string[] = [];
+  if (!report.performances) {
+    warnings.push('La fecha no tiene notas guardadas: ejecutá "Actualizar resultados jugados" y después "Recuperar notas de una fecha". Todos suman 0.');
+  }
+  if (notFinal.length) {
+    warnings.push(`${notFinal.length} de ${matches.length} partido(s) de la fecha no figuran como finalizados; sus notas no están incluidas.`);
+  }
+  if (withoutLineup.length) {
+    warnings.push(`${withoutLineup.length} participante(s) no tenían plantel cuando empezó la fecha (el torneo arrancó o se unieron después): suman 0 en esta fecha, como indica el reglamento.`);
+  }
+  return {
+    leagueId: league.id, matchdayId: matchday.id, matchdayNumber: matchday.matchdayNumber, season: matchday.season,
+    closed: Boolean(matchday.closureCompletedAt),
+    matches: matches.length, finalMatches: matches.filter(match => match.status === 'finalizado').length,
+    ratings: report.performances, processedParticipants: report.processedParticipants, upsertedBreakdowns: report.upsertedBreakdowns,
+    warnings,
+    tournaments: tournaments.map(tournament => ({
+      tournamentId: tournament.id, name: tournament.name,
+      standings: report.participants.filter(row => row.tournamentId === tournament.id)
+        .sort((left, right) => right.points - left.points)
+        .map(row => ({ participant: nameOf.get(row.participantId), participantId: row.participantId, points: row.points,
+          totalScore: row.totalScore, scoredPlayers: row.scoredPlayers, hadLineup: row.hadLineup })),
+    })),
+  };
 }
 
 async function settleMarketAndRefreshByLeague(req: Request, res: Response) {
@@ -486,9 +513,18 @@ async function settleMarketAndRefreshByLeague(req: Request, res: Response) {
     if (!leagueId || !matchdayNumber || !req.body?.season) {
       res.status(400).json({ message: 'leagueId, matchdayNumber and season are required' }); return;
     }
-    const date = await em.findOneOrFail(Matchday, { league: leagueId, matchdayNumber, season: String(req.body.season) });
+    const date = await em.findOne(Matchday, { league: leagueId, matchdayNumber, season: String(req.body.season) });
+    if (!date) { res.status(404).json({ message: 'No existe esa fecha para la liga y temporada indicadas.' }); return; }
     const result = await runLeagueMatchdayClosure(date.id!);
-    res.status(result.completed ? 200 : 202).json({ message: result.completed ? 'matchday closure completed' : 'waiting for closure time', data: result });
+    const when = result.retryAt ? new Date(result.retryAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' }) : '';
+    const message = result.alreadyCompleted
+      ? 'La fecha ya estaba cerrada: no se volvió a liquidar ni a pagar premios. Para recalcular puntos usá "Suma puntos de fin de fecha".'
+      : result.completed ? 'Cierre completo ejecutado: resultados, notas, precios, pujas, puntos, mercado siguiente y premios.'
+        : result.reason === 'too_early' ? `Todavía no se puede cerrar: el cierre se habilita 5 h después del último partido (${when}).`
+          : result.reason === 'match_in_progress' ? `Hay partidos en juego: el cierre se reintenta a las ${when}.`
+            : result.reason === 'no_matches' ? 'La fecha no tiene partidos cargados.'
+              : `El horario de algún partido cambió: el cierre quedó para ${when}.`;
+    res.status(result.completed ? 200 : 202).json({ message, data: result });
   } catch (error: any) { res.status(500).json({ message: error.message }); }
 }
 

@@ -72,6 +72,8 @@ select {
 
 .error { color: var(--danger); font-weight: 700; }
 .success { color: var(--ok); font-weight: 700; }
+.warnings { margin: 0.4rem 0 0; padding: 0.6rem 0.9rem 0.6rem 1.8rem; border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); border-radius: 8px; color: var(--text-1); }
+.warnings li { margin: 0.15rem 0; }
 
 .result-box {
   margin-top: 1rem;

@@ -6,7 +6,8 @@ import { RealTeam } from '../RealTeam/realTeam.entity.js';
 import { League } from '../League/league.entity.js';
 import { requestSportsApiPro } from '../../integrations/sportsapipro/sportsapipro.client.js';
 import { PLAYER_POSITIONS, isEnumValue } from '../../shared/domain-enums.js';
-import { upsertRealPlayerLeagueTranslatedValue } from '../RealPlayerLeagueValue/realPlayerLeagueValue.service.js';
+import { getRealPlayerLeagueTranslatedValuesMap, upsertRealPlayerLeagueTranslatedValue } from '../RealPlayerLeagueValue/realPlayerLeagueValue.service.js';
+import { evolveLeaguePrices } from '../../shared/services/playerPrices.service.js';
 import { getTeamIdsByLeague } from '../RealTeamLeagueParticipation/realTeamLeagueParticipation.service.js';
 import { catalogTournamentId, tournamentRealPlayerIds } from '../../shared/services/tournamentCatalog.service.js';
 import { leaguePriceLimits, translatePlayerPrice } from '../../shared/domain/player-prices.js';
@@ -60,6 +61,11 @@ type TranslatePricesJobState = {
     realTeamsIds: number[];
     realPlayersInLeague: number;
     translatedPlayers: number;
+    /** Players that already had a price (kept, it may have evolved with ratings). */
+    alreadyPricedPlayers: number;
+    playersWithoutValue: number;
+    /** Prices moved by the players' ratings (same rule the matchday closure applies). */
+    evolvedPlayers: number;
   } | null;
 };
 
@@ -635,12 +641,21 @@ async function runTranslatePricesJob(jobId: string): Promise<void> {
     const valueReal_MaxDeLeague = Math.max(...values);
 
     let updated = 0;
+    let alreadyPriced = 0;
+    let withoutValue = 0;
+    const previous = await getRealPlayerLeagueTranslatedValuesMap(jobEm, job.leagueId, realPlayers.map(player => player.id!));
 
     for (const player of realPlayers) {
       const valueReal_dePlayer = typeof player.value === 'number' && Number.isFinite(player.value) ? Number(player.value) : null;
 
       if (valueReal_dePlayer === null) {
+        withoutValue += 1;
         await upsertRealPlayerLeagueTranslatedValue(jobEm, { realPlayer: player, league, translatedValue: null });
+        continue;
+      }
+      if (previous.get(player.id!) != null) {
+        // Keeps its price and evolution history; only missing prices are translated.
+        alreadyPriced += 1;
         continue;
       }
 
@@ -651,6 +666,8 @@ async function runTranslatePricesJob(jobId: string): Promise<void> {
     }
 
     await jobEm.flush();
+    // Then move every price with the ratings already stored (idempotent: replays the history from its base).
+    const evolution = await evolveLeaguePrices(orm.em.fork(), job.leagueId);
 
     job.status = 'completed';
     job.result = {
@@ -663,6 +680,9 @@ async function runTranslatePricesJob(jobId: string): Promise<void> {
       realTeamsIds,
       realPlayersInLeague: realPlayers.length,
       translatedPlayers: updated,
+      alreadyPricedPlayers: alreadyPriced,
+      playersWithoutValue: withoutValue,
+      evolvedPlayers: evolution.updatedPlayers,
     };
   } catch (error: any) {
     job.status = 'failed';

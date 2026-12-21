@@ -172,6 +172,25 @@ test('ratings keep a stored note on partial resync, use zero for new gaps and re
   assert.deepEqual(performances.map(performance => performance.pointsObtained), [7.5, 6.3]);
 });
 
+test('a rated player missing from the local database no longer discards the ratings of the whole date', async () => {
+  const f = schedulerFixture();
+  const match = f.addMatch({ externalApiId: '301' });
+  f.tables.get('PlayerPerformance').length = 0;
+  const [local] = f.tables.get('RealPlayer');
+  local.idEnApi = 301;
+  const { fetchMatchRatingsForAutomation } = await import(moduleUrl(
+    new URL('../src/Entities/ExternalApi/externalApi.controler.ts', import.meta.url), ratingsAliases));
+  globalThis.knockoutProvider = async () => ({ success: true, data: {
+    home: { players: [{ played: true, player: { id: 301 }, statistics: { rating: 8.1 } }] },
+    // Nobody can own a player that is not persisted, so he cannot change any score.
+    away: { players: [{ played: true, player: { id: 999999 }, statistics: { rating: 6 } }] },
+  } });
+  const summary = await fetchMatchRatingsForAutomation(47, [match.id]);
+  assert.equal(summary.missingLocalPlayers, 1);
+  assert.equal(summary.createdPerformances, 1);
+  assert.deepEqual(f.tables.get('PlayerPerformance').map(row => [row.realPlayer.id, row.pointsObtained]), [[local.id, 8.1]]);
+});
+
 test('manual recovery requests ratings only from finalized matches in the selected local date', async () => {
   const f = schedulerFixture();
   const first = f.addMatch({ externalApiId: '201' });

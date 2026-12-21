@@ -79,7 +79,11 @@ interface BuildCompetitionFixtureJobState extends BuildCompetitionFixtureJobSnap
 const syncPlayedResultsJobs = new Map<string, SyncPlayedResultsJobState>();
 const buildCompetitionFixtureJobs = new Map<string, BuildCompetitionFixtureJobState>();
 const runningRankingsCompetitions = new Set<number>();
-const rankingsJobs = new Map<string, { status: 'running' | 'completed' | 'failed'; error?: string }>();
+export interface RankingsSummary {
+  competitionId: number; matches: number; processedMatches: number; processedPlayers: number;
+  createdPerformances: number; updatedPerformances: number; missingLocalPlayers: number; errors: Array<{ matchId: number; message: string }>;
+}
+const rankingsJobs = new Map<string, { status: 'running' | 'completed' | 'failed'; error?: string; result?: RankingsSummary }>();
 const MAX_SYNC_RESULTS_JOBS_TRACKED = 100;
 const MAX_BUILD_FIXTURE_JOBS_TRACKED = 50;
 const SYNC_RESULTS_CONCURRENCY = 4;
@@ -987,86 +991,8 @@ async function runSyncPlayedResultsJob(jobId: string): Promise<void> {
   job.startedAtDate = new Date();
 
   try {
-    const jobEm = orm.em.fork();
-    const now = new Date();
-    const where = {
-      startDateTime: { $lt: now },
-      status: { $ne: 'finalizado' },
-      matchday: { league: { idEnApi: job.competitionId } },
-    };
-
-    const matches = await jobEm.find(GameMatch, where as any, { populate: ['matchday', 'matchday.league'] });
-    job.scannedMatches = matches.length;
-
-    const processMatch = async (match: GameMatch) => {
-      const gameId = Number.parseInt(String(match.externalApiId ?? ''), 10);
-
-      if (!Number.isFinite(gameId)) {
-        job.missingPayloadData += 1;
-        job.processedMatches += 1;
-        return;
-      }
-
-      try {
-        const apiPayload = asRecord(await requestSportsApiPro(`/api/match/${gameId}`));
-        const apiMatch = extractMatchNodeFromMatchPayload(apiPayload);
-
-        if (Object.keys(apiMatch).length === 0) {
-          job.missingPayloadData += 1;
-          job.processedMatches += 1;
-          return;
-        }
-
-        const homeTeam = asRecord(apiMatch.homeTeam);
-        const awayTeam = asRecord(apiMatch.awayTeam);
-        const homeScoreNode = asRecord(apiMatch.homeScore);
-        const awayScoreNode = asRecord(apiMatch.awayScore);
-        const statusNode = asRecord(apiMatch.status);
-
-        const homeScore = toNullableScore(homeScoreNode.current ?? homeScoreNode.display ?? homeScoreNode.normaltime);
-        const awayScore = toNullableScore(awayScoreNode.current ?? awayScoreNode.display ?? awayScoreNode.normaltime);
-        const hasValidScore = homeScore !== null && awayScore !== null;
-
-        const resolvedStartDateTime = toNullableDateFromIsoOrUnix(
-          apiPayload.startTime
-          ?? apiMatch.startTime
-          ?? apiMatch.startTimestamp,
-        );
-
-        if (typeof homeTeam.name === 'string' && homeTeam.name.trim().length > 0) {
-          match.homeTeam = homeTeam.name.trim();
-        }
-        if (typeof awayTeam.name === 'string' && awayTeam.name.trim().length > 0) {
-          match.awayTeam = awayTeam.name.trim();
-        }
-        if ((match.status === 'postponed' || sportsMatchStatus(statusNode.type ?? statusNode.description) === 'postponed') && !match.pendingRecovery && !match.recoveryCompletedAt) {
-          match.pendingRecovery = true; match.pendingOriginalStart = new Date(match.startDateTime);
-        }
-        if (resolvedStartDateTime) {
-          match.startDateTime = resolvedStartDateTime;
-        }
-
-        match.homeScore = homeScore;
-        match.awayScore = awayScore;
-        match.status = normalizeMatchStatusFromApi(statusNode.type ?? statusNode.description ?? statusNode.code, hasValidScore);
-        if (match.status === 'finalizado') {
-          match.finishedAt = toNullableDateFromIsoOrUnix(apiMatch.endTimestamp ?? apiMatch.endTime ?? apiPayload.endTime) ?? match.finishedAt ?? now;
-        } else match.finishedAt = null;
-
-        job.updatedMatches += 1;
-      } catch (error: any) {
-        job.errors.push({ gameId: String(match.externalApiId), message: error?.message ?? 'unknown error' });
-      } finally {
-        job.processedMatches += 1;
-      }
-    };
-
-    for (let index = 0; index < matches.length; index += SYNC_RESULTS_CONCURRENCY) {
-      const chunk = matches.slice(index, index + SYNC_RESULTS_CONCURRENCY);
-      await Promise.all(chunk.map((match) => processMatch(match)));
-      await jobEm.flush();
-    }
-
+    // Same implementation as the automatic closure; the job object receives live progress.
+    await syncPlayedMatchesResultsForCompetition(job.competitionId, undefined, job);
     job.status = 'completed';
   } catch (error: any) {
     job.status = 'failed';
@@ -1077,28 +1003,34 @@ async function runSyncPlayedResultsJob(jobId: string): Promise<void> {
   }
 }
 
-async function syncPlayedMatchesResultsForCompetition(competitionId: number, matchIds?: number[]): Promise<{
+interface SyncPlayedResultsProgress {
   scannedMatches: number;
   processedMatches: number;
   updatedMatches: number;
   missingPayloadData: number;
   errors: Array<{ gameId: string; message: string }>;
-}> {
+}
+
+/**
+ * Updates status, score and kickoff of played matches from SportsApiPro.
+ * Without matchIds: every started match that is not final yet (cancelled ones are never polled again).
+ * `progress` lets a background job expose live counters.
+ */
+async function syncPlayedMatchesResultsForCompetition(
+  competitionId: number, matchIds?: number[], progress?: SyncPlayedResultsProgress,
+): Promise<SyncPlayedResultsProgress> {
   const jobEm = orm.em.fork();
   const now = new Date();
   const where = {
-    ...(matchIds ? { id: { $in: matchIds } } : { startDateTime: { $lt: now }, status: { $ne: 'finalizado' } }),
+    ...(matchIds ? { id: { $in: matchIds } } : { startDateTime: { $lt: now }, status: { $nin: ['finalizado', 'cancelled'] } }),
     matchday: { league: { idEnApi: competitionId } },
   };
 
   const matches = await jobEm.find(GameMatch, where as any, { populate: ['matchday', 'matchday.league'] });
-  const result = {
-    scannedMatches: matches.length,
-    processedMatches: 0,
-    updatedMatches: 0,
-    missingPayloadData: 0,
-    errors: [] as Array<{ gameId: string; message: string }>,
+  const result: SyncPlayedResultsProgress = progress ?? {
+    scannedMatches: 0, processedMatches: 0, updatedMatches: 0, missingPayloadData: 0, errors: [],
   };
+  result.scannedMatches = matches.length;
 
   const processMatch = async (match: GameMatch) => {
     const gameId = Number.parseInt(String(match.externalApiId ?? ''), 10);
@@ -1291,7 +1223,7 @@ async function getSportsApiProRankingsWithLocalPerformances(req: Request, res: R
 
   // Responde inmediatamente
   const jobId = randomUUID();
-  const job: { status: 'running' | 'completed' | 'failed'; error?: string } = { status: 'running' };
+  const job: { status: 'running' | 'completed' | 'failed'; error?: string; result?: RankingsSummary } = { status: 'running' };
   if (rankingsJobs.size >= 100) {
     const finished = [...rankingsJobs].find(([, row]) => row.status !== 'running');
     if (finished) rankingsJobs.delete(finished[0]);
@@ -1300,7 +1232,7 @@ async function getSportsApiProRankingsWithLocalPerformances(req: Request, res: R
   res.status(202).json({ message: 'processing started', jobId, competitionId, matchdayId, matches: matchIds?.length });
 
   // Procesa en background con su propio em forkeado
-  void runRankingsProcessWithCompetitionLock(competitionId, matchIds).then(() => { job.status = 'completed'; }).catch((err: any) => {
+  void runRankingsProcessWithCompetitionLock(competitionId, matchIds).then((result) => { job.status = 'completed'; job.result = result ?? undefined; }).catch((err: any) => {
     job.status = 'failed';
     job.error = err?.message ?? 'Falló la recuperación de notas.';
     console.error(`[rankings][competition=${competitionId}] background run failed:`, err?.message ?? err);
@@ -1313,15 +1245,15 @@ export function getRankingsJob(req: Request, res: Response) {
   return res.json({ data: job });
 }
 
-async function runRankingsProcessWithCompetitionLock(competitionId: number, matchIds?: number[]): Promise<void> {
+async function runRankingsProcessWithCompetitionLock(competitionId: number, matchIds?: number[]): Promise<RankingsSummary | null> {
   if (runningRankingsCompetitions.has(competitionId)) {
-    return;
+    return null;
   }
 
   runningRankingsCompetitions.add(competitionId);
   try {
     const forkedEm = orm.em.fork();
-    await processRankingsInBackground(competitionId, forkedEm, matchIds ? { matchIds, strict: true } : undefined);
+    return await processRankingsInBackground(competitionId, forkedEm, matchIds ? { matchIds, strict: true } : undefined);
   } catch (err: any) {
     console.error('[rankings-background] error:', err?.message ?? err);
     throw err;
@@ -1330,7 +1262,7 @@ async function runRankingsProcessWithCompetitionLock(competitionId: number, matc
   }
 }
 
-async function processRankingsInBackground(competitionId: number, localEm: typeof orm.em, options?: { matchIds: number[]; strict: boolean }) {
+async function processRankingsInBackground(competitionId: number, localEm: typeof orm.em, options?: { matchIds: number[]; strict: boolean }): Promise<RankingsSummary> {
   const tag = `[rankings][competition=${competitionId}]`;
   const startedAt = Date.now();
   console.log(`${tag} ▶ Inicio del proceso`);
@@ -1347,7 +1279,8 @@ async function processRankingsInBackground(competitionId: number, localEm: typeo
 
   if (matches.length === 0) {
     console.log(`${tag} ⚠️  Sin partidos para procesar. Finalizando.`);
-    return;
+    return { competitionId, matches: 0, processedMatches: 0, processedPlayers: 0, createdPerformances: 0,
+      updatedPerformances: 0, missingLocalPlayers: 0, errors: [] };
   }
 
   // ─── 2. Precarga: RealPlayers en memoria ─────────────────────────────────
@@ -1430,8 +1363,9 @@ async function processRankingsInBackground(competitionId: number, localEm: typeo
         // Lookup en memoria — sin query a la DB
         const realPlayer = realPlayerByApiId.get(playerIdEnApi);
         if (!realPlayer) {
+          // Not persisted locally, so no squad can contain him: skipping cannot change anybody's points.
+          // (Previously this aborted the whole date and saved no rating at all.)
           missingLocalPlayers += 1;
-          if (options?.strict) throw new Error(`Player ${playerIdEnApi} missing locally; synchronize competition players`);
           continue;
         }
 
@@ -1508,13 +1442,16 @@ async function processRankingsInBackground(competitionId: number, localEm: typeo
     abortedByRateLimit,
     errors: errors.length > 0 ? errors : 'ninguno',
   });
+  if (missingLocalPlayers) console.warn(`${tag} ${missingLocalPlayers} jugador(es) con nota no están persistidos: ejecutá "Persistir jugadores" para incluirlos en futuras fechas.`);
+  return { competitionId, matches: matches.length, processedMatches, processedPlayers, createdPerformances,
+    updatedPerformances, missingLocalPlayers, errors };
 }
 
-export async function fetchMatchRatingsForAutomation(competitionId: number, matchIds: number[]): Promise<void> {
-  if (!matchIds.length) return;
+export async function fetchMatchRatingsForAutomation(competitionId: number, matchIds: number[]): Promise<RankingsSummary | null> {
+  if (!matchIds.length) return null;
   if (runningRankingsCompetitions.has(competitionId)) throw new Error('Ratings process busy; retry later');
   runningRankingsCompetitions.add(competitionId);
-  try { await processRankingsInBackground(competitionId, orm.em.fork(), { matchIds, strict: true }); }
+  try { return await processRankingsInBackground(competitionId, orm.em.fork(), { matchIds, strict: true }); }
   finally { runningRankingsCompetitions.delete(competitionId); }
 }
 
