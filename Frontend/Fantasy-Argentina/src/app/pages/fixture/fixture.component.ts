@@ -63,7 +63,7 @@ export class FixtureComponent implements OnInit {
       return;
     }
 
-    this.apiService.searchExternalLocalPersistedFixture({ leagueId }).subscribe({
+    this.apiService.getLocalFixture({ leagueId }).subscribe({
       next: (response: any) => {
         const groups = Array.isArray(response?.data?.matchdays) ? response.data.matchdays : [];
         const scheduledMatchKeys = new Set<string>();
@@ -118,8 +118,10 @@ export class FixtureComponent implements OnInit {
 
         this.isLoading = false;
       },
-      error: () => {
-        this.errorMessage = 'No se pudo recuperar el fixture desde la base de datos local.';
+      error: (error: any) => {
+        this.errorMessage = error?.status === 403
+          ? 'No tenés permiso para ver este fixture.'
+          : 'No se pudo recuperar el fixture desde la base de datos local.';
         this.isLoading = false;
       }
     });

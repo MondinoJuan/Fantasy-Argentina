@@ -42,7 +42,11 @@ function getRequiredPlayersByPosition(formation: ParticipantFormation): Record<P
   };
 }
 
-/** Date whose bid deadline is still open; null between seasons or when the last remaining date already closed bids. */
+/**
+ * Date whose bids are still open; null between seasons or when the last remaining date already closed bids.
+ * Prefers the season recorded in UltSeason, but falls back to any season so a newly synced season works
+ * even if UltSeason was not updated yet (old dates have expired deadlines, so they never qualify).
+ */
 async function getCurrentMatchday(tournament: Tournament, entityManager: EntityManager): Promise<Matchday | null> {
   const now = new Date();
   const latest = await entityManager.findOne(UltSeason, { league: tournament.league });
@@ -51,14 +55,13 @@ async function getCurrentMatchday(tournament: Tournament, entityManager: EntityM
     league: tournament.league,
     closureCompletedAt: null, status: { $in: ['scheduled', 'upcoming', 'in_progress', 'postponed'] },
     $or: [{ autoUpdateAt: null }, { autoUpdateAt: { $gt: now } }],
-    ...(season ? { season: { $in: [season, `${season}-knockout`] } } : {}),
   });
   const deadlines = await findMatchdayBidDeadlines(entityManager, candidates);
-  const current = candidates
-    .sort((left, right) => left.startDate.getTime() - right.startDate.getTime() || left.id! - right.id!)
-    .find(date => (deadlines.get(date.id!)?.getTime() ?? 0) > now.getTime());
-
-  return current ?? null;
+  const open = candidates
+    .filter(date => (deadlines.get(date.id!)?.getTime() ?? 0) > now.getTime())
+    .sort((left, right) => left.startDate.getTime() - right.startDate.getTime() || left.id! - right.id!);
+  const inLatestSeason = season ? open.find(date => date.season === season || date.season === `${season}-knockout`) : undefined;
+  return inLatestSeason ?? open[0] ?? null;
 }
 
 async function getTournamentReservedRealPlayerIds(tournament: Tournament, entityManager: EntityManager): Promise<Set<number>> {
@@ -248,10 +251,10 @@ async function drawTournamentInitialSquads(tournament: Tournament, participants:
     averages[String(participant.id)] = players.reduce((sum, p) => sum + quality.get(p.id!)!, 0) / 11;
   }
   await entityManager.flush();
-  await addMarketPlayersForNewParticipant(tournament, participants.length * 3, entityManager);
+  // The market is published by startTournament once the tournament is marked as playing (replenishTournamentMarket).
   return { criterion: 'league_price_mean', participantCount: participants.length, averages,
     qualityByPlayer: Object.fromEntries([...selection.values()].flat().map(p => [p.id!, { price: quality.get(p.id!)! }])),
     realPlayerIdsByParticipant: Object.fromEntries([...selection].map(([id, players]) => [id, players.map(p => p.id!)])) };
 }
 
-export { setupParticipantAfterJoin, drawTournamentInitialSquads, addMarketPlayersForNewParticipant, createDependantPlayersForSelection, getTournamentReservedRealPlayerIds };
+export { getCurrentMatchday, setupParticipantAfterJoin, drawTournamentInitialSquads, addMarketPlayersForNewParticipant, createDependantPlayersForSelection, getTournamentReservedRealPlayerIds };

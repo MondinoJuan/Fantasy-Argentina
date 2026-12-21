@@ -4,6 +4,7 @@ import { drawTournamentInitialSquads } from '../../Entities/Tournament/tournamen
 import { GameRuleError, entityId } from '../domain/game-rules.js';
 import { gameTransaction } from './gameEconomy.service.js';
 import { beginDraft, broadcastDraft } from './draft.service.js';
+import { replenishTournamentMarket } from './marketReplenishment.service.js';
 
 export async function startTournament(em: EntityManager, tournamentId: number, actor: { id: number; type: string }) {
   const result = await startTournamentTransaction(em, tournamentId, actor);
@@ -35,6 +36,9 @@ async function startTournamentTransaction(em: EntityManager, tournamentId: numbe
     tournament.initialDrawSummary = summary;
     tournament.initialDrawState = 'completed';
     tournament.status = 'active';
-    return { alreadyStarted: false, tournamentId: entityId(tournament), summary };
+    await tx.flush();
+    // Off-season (no date with open bids): the scheduler publishes it as soon as a date opens.
+    const market = await replenishTournamentMarket(tx, tournament);
+    return { alreadyStarted: false, tournamentId: entityId(tournament), summary, market };
   });
 }

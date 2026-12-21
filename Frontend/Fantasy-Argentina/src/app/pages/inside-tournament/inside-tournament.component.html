@@ -151,6 +151,11 @@
       <p>Total de ofertas: {{ bids.length }}</p>
       <p>Jugadores en el mercado: {{ marketDependantIds.length }}</p>
       <p>Jugadores visibles con filtros: {{ filteredMarketDependantIds.length }}</p>
+      <p class="market-empty-notice" role="status" *ngIf="!isLoading && marketDependantIds.length === 0">
+        {{ hasUpcomingMatchday
+          ? 'Todavía no se publicó el mercado de la próxima fecha. Se genera automáticamente en unos minutos.'
+          : 'No hay una fecha con pujas abiertas (receso o fin de temporada). El mercado se publicará automáticamente cuando se cargue la próxima fecha de la liga.' }}
+      </p>
       <label class="market-bids-toggle">
         <input class="ui-switch" type="checkbox" [(ngModel)]="showLoggedParticipantBids">
         Mostrar resumen de mis pujas

@@ -14,6 +14,7 @@ import { captureDueLineups } from '../shared/services/historicalLineup.service.j
 import { recalculateMatchdayPoints } from '../Entities/Tournament/services/matchdayPoints.service.js';
 import { adjustMatchdayRewards, commitLeagueClosure } from './leagueClosure.service.js';
 import { closureTime, hoursAfter } from './closure-policy.js';
+import { ensureLeagueMarkets } from '../shared/services/marketReplenishment.service.js';
 
 let schedulerStarted = false;
 let processing = false;
@@ -187,6 +188,8 @@ export async function seedMatchdayJobs() {
         date.autoUpdateAt = job?.runAt ?? plannedAt;
       }
       await em.flush();
+      // Tournaments started without an open date (off-season) get their market as soon as one opens.
+      await ensureLeagueMarkets(league.id!);
     }
   } catch (error: any) { console.error('[matchday-automation][seed]', error?.message ?? error); }
   finally { seeding = false; }

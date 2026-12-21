@@ -595,6 +595,16 @@ export class ApiService {
     return this.http.get<any>(`${this.url}/tournaments/matchday-automation-schedule${query}`);
   }
 
+  /** Fixture persisted in the local database; available to every signed-in user. */
+  getLocalFixture(filters: { leagueId?: number | string; competitionId?: number | string }) {
+    const params: string[] = [];
+    if (filters.leagueId !== undefined && filters.leagueId !== null) params.push(`leagueId=${encodeURIComponent(String(filters.leagueId))}`);
+    if (filters.competitionId !== undefined && filters.competitionId !== null) params.push(`competitionId=${encodeURIComponent(String(filters.competitionId))}`);
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    return this.http.get<any>(`${this.url}/matchdays/fixture${query}`);
+  }
+
+  /** Superadmin only (provider tools). Regular screens use getLocalFixture. */
   searchExternalLocalPersistedFixture(filters?: { competitionId?: number | string; leagueId?: number | string }) {
     const params: string[] = [];
 

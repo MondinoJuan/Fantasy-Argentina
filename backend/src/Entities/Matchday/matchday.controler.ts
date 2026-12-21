@@ -7,6 +7,7 @@ import { League } from '../League/league.entity.js';
 import { cancelTransfersForMatchday } from '../../shared/services/gameCommands.service.js';
 import { entityId } from '../../shared/domain/game-rules.js';
 import { catalogTournamentId, tournamentLeagueId } from '../../shared/services/tournamentCatalog.service.js';
+import { buildLocalFixture } from './matchdayFixture.service.js';
 
 const em = orm.em;
 
@@ -108,4 +109,27 @@ async function remove(req: Request, res: Response) {
   }
 }
 
-export { sanitizeMatchdayInput, findAll, findOne, add, update, remove };
+function parsePositiveQueryInt(value: unknown): number | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const parsed = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** GET /api/matchdays/fixture?leagueId=: the persisted fixture, readable by any signed-in user. */
+async function getFixture(req: Request, res: Response) {
+  try {
+    const leagueId = parsePositiveQueryInt(req.query.leagueId);
+    const competitionId = parsePositiveQueryInt(req.query.competitionId);
+    if (!leagueId && !competitionId) {
+      res.status(400).json({ message: 'leagueId or competitionId is required' });
+      return;
+    }
+    const data = await buildLocalFixture(em.fork(), { leagueId, competitionId });
+    res.status(200).json({ message: 'local persisted fixture recovered', data });
+  } catch (error: any) {
+    console.error('[matchdays][fixture]', error);
+    res.status(500).json({ message: error.message });
+  }
+}
+
+export { sanitizeMatchdayInput, findAll, findOne, getFixture, add, update, remove };

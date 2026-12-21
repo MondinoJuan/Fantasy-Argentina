@@ -9,7 +9,7 @@ import { DraftPick } from '../../Entities/DraftPick/draftPick.entity.js';
 import { getTeamIdsByLeague } from '../../Entities/RealTeamLeagueParticipation/realTeamLeagueParticipation.service.js';
 import { getRealPlayerLeagueTranslatedValuesMap } from '../../Entities/RealPlayerLeagueValue/realPlayerLeagueValue.service.js';
 import {
-  addMarketPlayersForNewParticipant, createDependantPlayersForSelection, getTournamentReservedRealPlayerIds,
+  createDependantPlayersForSelection, getTournamentReservedRealPlayerIds,
 } from '../../Entities/Tournament/tournament-participation.service.js';
 import { GameRuleError, entityId, normalizeSquad } from '../domain/game-rules.js';
 import {
@@ -18,6 +18,7 @@ import {
 } from '../domain/draft.js';
 import { PLAYER_POSITIONS } from '../domain-enums.js';
 import { gameTransaction } from './gameEconomy.service.js';
+import { replenishTournamentMarket } from './marketReplenishment.service.js';
 
 type Actor = { id: number; type: string };
 
@@ -270,7 +271,6 @@ async function finishDraft(tx: EntityManager, tournament: Tournament, ctx: Await
     Object.assign(squad, normalizeSquad(squad));
   }
   await tx.flush();
-  await addMarketPlayersForNewParticipant(tournament, active.length * 3, tx);
   const now = new Date();
   // Clause waiting days count from the end of the draft.
   const created = tournament.creationDate ? new Date(tournament.creationDate).getTime() : NaN;
@@ -282,6 +282,9 @@ async function finishDraft(tx: EntityManager, tournament: Tournament, ctx: Await
   tournament.status = 'active';
   tournament.draftPickDeadline = null;
   tournament.initialDrawSummary = { criterion: 'draft', order: tournament.draftOrder, autoCompleted };
+  await tx.flush();
+  // Same rule as the standard start: 3 players per active participant for the date with open bids, if any.
+  await replenishTournamentMarket(tx, tournament);
   return { finished: true };
 }
 

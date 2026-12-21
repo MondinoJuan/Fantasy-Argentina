@@ -9,6 +9,7 @@ const { startTournament } = await import(moduleUrl(new URL('../src/shared/servic
 const { setupParticipantAfterJoin } = await import(moduleUrl(new URL('../src/Entities/Tournament/tournament-participation.service.ts', import.meta.url), aliases));
 const { gameTransaction } = await import(moduleUrl(new URL('../src/shared/services/gameEconomy.service.ts', import.meta.url), aliases));
 const { selectMarketPlayers } = await import(moduleUrl(new URL('../src/shared/services/marketPlayers.service.ts', import.meta.url), aliases));
+const { replenishTournamentMarket } = await import(moduleUrl(new URL('../src/shared/services/marketReplenishment.service.ts', import.meta.url), aliases));
 const { manageTournament, handOverTournament, assertRegistrationOpen } = await import(moduleUrl(new URL('../src/shared/services/tournamentManagement.service.ts', import.meta.url), aliases));
 const actor = id => ({ id, type: 'USER' });
 function lobby() {
@@ -146,6 +147,21 @@ test('without a date open for bids the tournament starts with squads and leaves 
   assert.equal(db.tournament.initialDrawState, 'completed');
   assert.ok(squadIds(db).length > 0);
   assert.deepEqual(db.tables.get('MatchdayMarket'), []);
+});
+test('a tournament started in the off-season gets its market once a date opens, exactly once', async () => {
+  const db = lobby();
+  db.date.autoUpdateAt = new Date(Date.now() - 3_600_000);
+  await startTournament(db.em, 1, actor(1));
+  assert.deepEqual(await replenishTournamentMarket(db.em, db.tournament), { status: 'skipped', reason: 'no_open_matchday' });
+  assert.equal(marketIds(db).length, 0);
+  // The next fixture is loaded: the date accepts bids again.
+  db.date.autoUpdateAt = new Date(Date.now() + 86_400_000);
+  const created = await replenishTournamentMarket(db.em, db.tournament);
+  assert.equal(created.status, 'created');
+  assert.equal(marketIds(db).length, db.members.length * 3);
+  assert.equal(new Set([...marketIds(db), ...squadIds(db)]).size, marketIds(db).length + squadIds(db).length);
+  assert.equal((await replenishTournamentMarket(db.em, db.tournament)).status, 'complete');
+  assert.equal(marketIds(db).length, db.members.length * 3);
 });
 test('insufficient ratings or failed persistence roll back squads, market and start marker', async () => {
   for (const failure of ['ratings', 'flush', 'capacity']) {

@@ -301,6 +301,12 @@ export class InsideTournamentComponent implements OnInit {
     return Number.isFinite(time) ? time : null;
   }
 
+  /** A league date still accepts bids, even if its market has not been published yet. */
+  get hasUpcomingMatchday(): boolean {
+    const now = Date.now() + this.serverClockSkewMs;
+    return this.matchdaysForTournament.some(date => (this.bidDeadline(date) ?? 0) > now);
+  }
+
   get currentBidDeadline(): number | null {
     return this.bidDeadline(this.currentMatchday);
   }

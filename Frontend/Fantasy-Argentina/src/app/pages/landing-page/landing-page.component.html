@@ -163,6 +163,7 @@
         <p>Vas a retirarte del torneo <strong>{{ selectedTournamentToLeave.name }}</strong>.</p>
         <p>Se liberan tus jugadores y reservas. Tu historial permanece y no podrás volver a sortear un plantel en este torneo.</p>
       }
+      @if (errorMessage) { <p class="error" role="alert">{{ errorMessage }}</p> }
         <div class="modal-actions">
         <button type="button" class="secondary" (click)="closeLeaveTournamentModal()">Cancelar</button>
         <button type="button" class="danger" [disabled]="isLeaving" (click)="confirmLeaveTournament()">

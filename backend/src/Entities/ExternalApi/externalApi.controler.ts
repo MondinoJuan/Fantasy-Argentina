@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { orm } from '../../shared/db/orm.js';
 import { RealPlayer } from '../RealPlayer/realPlayer.entity.js';
 import { Matchday } from '../Matchday/matchday.entity.js';
+import { buildLocalFixture } from '../Matchday/matchdayFixture.service.js';
 import { PlayerPerformance } from '../PlayerPerformance/playerPerformance.entity.js';
 import { GameMatch } from '../GameMatch/gameMatch.entity.js';
 import { League } from '../League/league.entity.js';
@@ -959,133 +960,17 @@ async function getSportsApiProBuildCompetitionFixtureJob(req: Request, res: Resp
     data: buildCompetitionFixtureJobSnapshot(job),
   });
 }
-/*
-async function getSportsApiProLocalPersistedFixture(req: Request, res: Response) {
-  const competitionId = parseRequiredNumber(req.body.competitionId as string | undefined);
-  const leagueId = parseRequiredNumber(req.query.leagueId as string | undefined);
-
-  try {
-    const matchdaysWhere = leagueId
-      ? { league: { id: leagueId } }
-      : competitionId
-        ? { league: { idEnApi: competitionId } }
-        : {};
-    const matchesWhere = leagueId
-      ? { matchday: { league: { id: leagueId } } }
-      : competitionId
-        ? { matchday: { league: { idEnApi: competitionId } } }
-        : {};
-
-    const matchdays = await em.find(Matchday, matchdaysWhere as any, { populate: ['league'] });
-    const matches = await em.find(GameMatch, matchesWhere as any, { populate: ['matchday', 'matchday.league'] });
-
-    const groups = matchdays
-      .map((matchday: any) => ({
-        matchdayId: matchday.id,
-        matchdayNumber: matchday.matchdayNumber,
-        season: matchday.season,
-        startDate: matchday.startDate,
-        endDate: matchday.endDate,
-        status: matchday.status,
-        league: {
-          id: matchday.league?.id,
-          idEnApi: matchday.league?.idEnApi,
-          name: matchday.league?.name,
-        },
-        matches: matches
-          .filter((match: any) => match.matchday?.id === matchday.id)
-          .sort((a: any, b: any) => new Date(a.startDateTime).getTime() - new Date(b.startDateTime).getTime())
-          .map((match: any) => ({
-            id: match.id,
-            externalApiId: match.externalApiId,
-            homeTeam: match.homeTeam,
-            awayTeam: match.awayTeam,
-            startDateTime: match.startDateTime,
-            status: match.status,
-            homeScore: match.homeScore ?? null,
-            awayScore: match.awayScore ?? null,
-          })),
-      }))
-      .sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime());
-
-    return res.status(200).json({
-      message: 'local persisted fixture recovered',
-      data: {
-        competitionId: competitionId ?? null,
-        totalMatchdays: groups.length,
-        totalMatches: matches.length,
-        matchdays: groups,
-      },
-    });
-  } catch (error: any) {
-    return res.status(500).json({ message: error.message });
-  }
-}
-*/
-
+/** Superadmin compatibility route; users read the same data from GET /api/matchdays/fixture. */
 async function getSportsApiProLocalPersistedFixture(req: Request, res: Response) {
   try {
     const competitionId = parseRequiredNumber(
       (Array.isArray(req.query.competitionId) ? req.query.competitionId[0] : req.query.competitionId) as string | undefined
     );
-
     const leagueId = parseRequiredNumber(
       (Array.isArray(req.query.leagueId) ? req.query.leagueId[0] : req.query.leagueId) as string | undefined
     );
-
-    const matchdaysWhere = leagueId
-      ? { league: { id: leagueId } }
-      : competitionId
-        ? { league: { idEnApi: competitionId } }
-        : {};
-
-    const matchesWhere = leagueId
-      ? { league: { id: leagueId } }
-      : competitionId
-        ? { league: { idEnApi: competitionId } }
-        : {};
-
-    const matchdays = await em.find(Matchday, matchdaysWhere as any, { populate: ['league'] });
-    const matches = await em.find(GameMatch, matchesWhere as any, { populate: ['matchday', 'league'] });
-
-    const groups = matchdays
-      .map((matchday: any) => ({
-        matchdayId: matchday.id,
-        matchdayNumber: matchday.matchdayNumber,
-        season: matchday.season,
-        startDate: matchday.startDate,
-        endDate: matchday.endDate,
-        status: matchday.status,
-        league: {
-          id: matchday.league?.id,
-          idEnApi: matchday.league?.idEnApi,
-          name: matchday.league?.name,
-        },
-        matches: matches
-          .filter((match: any) => match.matchday?.id === matchday.id)
-          .sort((a: any, b: any) => new Date(a.startDateTime).getTime() - new Date(b.startDateTime).getTime())
-          .map((match: any) => ({
-            id: match.id,
-            externalApiId: match.externalApiId,
-            homeTeam: match.homeTeam,
-            awayTeam: match.awayTeam,
-            startDateTime: match.startDateTime,
-            status: match.status,
-            homeScore: match.homeScore ?? null,
-            awayScore: match.awayScore ?? null,
-          })),
-      }))
-      .sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime());
-
-    return res.status(200).json({
-      message: 'local persisted fixture recovered',
-      data: {
-        competitionId: competitionId ?? null,
-        totalMatchdays: groups.length,
-        totalMatches: matches.length,
-        matchdays: groups,
-      },
-    });
+    const data = await buildLocalFixture(em.fork(), { leagueId, competitionId });
+    return res.status(200).json({ message: 'local persisted fixture recovered', data });
   } catch (error: any) {
     console.error('getSportsApiProLocalPersistedFixture error:', error);
     return res.status(500).json({ message: error.message });
