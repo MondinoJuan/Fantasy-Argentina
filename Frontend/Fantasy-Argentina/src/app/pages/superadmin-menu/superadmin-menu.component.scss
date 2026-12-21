@@ -43,6 +43,8 @@ button:disabled { opacity: 0.55; }
   place-items: center;
   padding: 1rem;
   z-index: 25;
+  /* Tall forms scroll the backdrop, so the dropdowns can open downwards without being clipped by the card. */
+  overflow-y: auto;
 }
 
 .modal-card {
@@ -57,7 +59,6 @@ button:disabled { opacity: 0.55; }
 form { display: grid; gap: 0.6rem; }
 .field { display: grid; gap: 0.25rem; }
 .field-label { font-weight: 600; }
-.modal-card { max-height: 90vh; overflow-y: auto; }
 label { display: grid; gap: 0.25rem; font-weight: 600; }
 input,
 select {

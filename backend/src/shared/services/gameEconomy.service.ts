@@ -12,7 +12,7 @@ import { Bid } from '../../Entities/Bid/bid.entity.js';
 import { Negotiation } from '../../Entities/Negotiation/negotiation.entity.js';
 import { PlayerClause } from '../../Entities/PlayerClause/playerClause.entity.js';
 import { PendingTransfer } from '../../Entities/PendingTransfer/pendingTransfer.entity.js';
-import { GameRuleError, balances, entityId, moneyChange, normalizeSquad, ownedIds } from '../domain/game-rules.js';
+import { GameRuleError, balances, clearStaleCaptain, entityId, moneyChange, normalizeSquad, ownedIds } from '../domain/game-rules.js';
 import type { TransactionType } from '../domain-enums.js';
 import { assertRequestActive } from '../http/request-state.js';
 
@@ -80,6 +80,11 @@ export async function reconcileOwnership(em: EntityManager, tournament: Tourname
   for (const squad of squads) {
     if (participants.has(entityId(squad.participant))) throw new GameRuleError(`Hay dos planteles activos para el participante ${entityId(squad.participant)}`);
     participants.add(entityId(squad.participant));
+    const droppedCaptain = clearStaleCaptain(squad);
+    if (droppedCaptain !== null) {
+      // Recorded by the squad history subscriber on flush; logged so the repair is never silent.
+      console.warn(`[game-integrity][tournament=${tournament.id}][squad=${squad.id}] capitán ${droppedCaptain} no es titular: se quita la capitanía`);
+    }
     try {
       const normalized = normalizeSquad(squad);
       if (squad.startingSlots) {

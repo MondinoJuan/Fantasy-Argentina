@@ -243,3 +243,21 @@ test('bootstrap releases orphaned reservations and reserves or cancels legacy of
   const events = count(db, 'Transaction'); await initializeGameIntegrity(db.em); assert.equal(count(db, 'Transaction'), events);
   assert.ok(db.tables.get('Transaction').some(t => t.referenceTable === 'integrity_bootstrap'));
 });
+
+test('a legacy squad whose captain is no longer a starter is repaired instead of blocking the tournament', async () => {
+  const db = gameStore();
+  // Saved by older code: captain on the bench of participant 2 (another member of the same tournament).
+  db.squads[1].substitutesRealPlayersIds = [11];
+  db.squads[1].captainRealPlayerId = 11;
+  const originalWarn = console.warn; const warnings = []; console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    // Participant 1 names a starter as captain: no longer rejected because of participant 2's old row.
+    await saveSquad(db.em, { captainRealPlayerId: 1 }, actor(1), 1);
+  } finally { console.warn = originalWarn; }
+  assert.equal(db.squads[0].captainRealPlayerId, 1);
+  assert.equal(db.squads[1].captainRealPlayerId, null);
+  assert.deepEqual(db.squads[1].substitutesRealPlayersIds, [11]);
+  assert.ok(warnings.some(line => /capitán 11 no es titular/.test(line)));
+  // User input is still validated strictly.
+  await assert.rejects(saveSquad(db.em, { captainRealPlayerId: 11 }, actor(2), 2), /capitán debe ser titular/);
+});

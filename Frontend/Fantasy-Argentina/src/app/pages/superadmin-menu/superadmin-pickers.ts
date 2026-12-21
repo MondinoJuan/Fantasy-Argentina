@@ -14,16 +14,16 @@ export interface PickerFieldConfig {
 }
 
 export const PICKER_FIELDS: Partial<Record<ActionField, PickerFieldConfig>> = {
-  leagueIdEnApi: { kind: 'leagueApi', allowManual: true, manualHint: 'ID de la competencia en SportsApiPro.' },
-  competitionId: { kind: 'leagueApi', allowManual: true, manualHint: 'ID de la competencia en SportsApiPro.' },
+  leagueIdEnApi: { kind: 'leagueApi', allowManual: true, manualHint: 'ID de la competencia en SportsApiPro' },
+  competitionId: { kind: 'leagueApi', allowManual: true, manualHint: 'ID de la competencia en SportsApiPro' },
   // Registering a league: usually not persisted yet, but an existing one can be re-synced.
-  idEnApi: { kind: 'leagueApi', allowManual: true, startManual: true, manualHint: 'ID de la competencia en SportsApiPro (liga nueva).' },
+  idEnApi: { kind: 'leagueApi', allowManual: true, startManual: true, manualHint: 'ID en SportsApiPro de la liga nueva' },
   leagueId: { kind: 'leagueDb' },
-  seasonId: { kind: 'ultSeason', allowManual: true, manualHint: 'ID de la temporada en SportsApiPro.' },
+  seasonId: { kind: 'ultSeason', allowManual: true, manualHint: 'ID de la temporada en SportsApiPro' },
   matchdayId: { kind: 'matchday' },
   matchdayRef: { kind: 'matchday' },
   gameMatchId: { kind: 'match', optional: true },
-  sportId: { kind: 'sport', allowManual: true, manualHint: 'ID del deporte en SportsApiPro (deporte nuevo).' },
+  sportId: { kind: 'sport', allowManual: true, manualHint: 'ID en SportsApiPro del deporte nuevo' },
 };
 
 /** Fields that must have a value before the action runs. */

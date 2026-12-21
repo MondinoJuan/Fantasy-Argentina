@@ -57,6 +57,23 @@ export function normalizeSquad(squad: any, slots?: StartingSlot[]) {
   return { startingRealPlayersIds, substitutesRealPlayersIds: [...substitutesRealPlayersIds], captainRealPlayerId,
     startingSlots: names.map((slotId, i) => ({ slotId, realPlayerId: startingRealPlayersIds[i] || null })) };
 }
+/**
+ * Rows saved before the captain rule existed (or after a sale under older code) may keep a captain who is no
+ * longer a starter. Dropping that captain is the only safe repair: it only affects future doubling, and past
+ * matchdays are scored from their own immutable lineup snapshots. Returns the dropped id, or null.
+ */
+export function clearStaleCaptain(squad: any): number | null {
+  const raw = squad.captainRealPlayerId;
+  if (raw === null || raw === undefined) return null;
+  const captain = Number(raw);
+  const starters = Array.isArray(squad.startingRealPlayersIds) ? squad.startingRealPlayersIds.map(Number) : [];
+  if (Number.isSafeInteger(captain) && captain > 0 && starters.includes(captain)) {
+    squad.captainRealPlayerId = captain;
+    return null;
+  }
+  squad.captainRealPlayerId = null;
+  return Number.isFinite(captain) ? captain : null;
+}
 export function ownedIds(squad: any): number[] {
   return [...squad.startingRealPlayersIds, ...squad.substitutesRealPlayersIds].filter(id => Number.isSafeInteger(id) && id > 0);
 }
